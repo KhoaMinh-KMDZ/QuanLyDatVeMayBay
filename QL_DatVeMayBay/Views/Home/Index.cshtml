@@ -19,23 +19,115 @@
 }
 
 <style>
-    .vj-hero { background: linear-gradient(125deg, #d91e2a 0%, #e11d48 55%, #f59e0b 100%); border-radius: 0 0 28px 28px; }
-    .vj-step-header { background: linear-gradient(90deg, #facc15, #fde047); border-radius: 16px; }
-    .vj-step-dot { width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(255,255,255,.7); color: #64748b; font-size: .9rem; }
-    .vj-step-dot.active { background: #16a34a; color: #fff; box-shadow: 0 0 0 3px rgba(22,163,74,.25); }
-    .fare-cell { cursor: pointer; border: 1.5px solid #e2e8f0; border-radius: 10px; padding: 10px 6px; text-align: center; background: #fff; transition: all .15s; min-height: 76px; display:flex; flex-direction:column; justify-content:center; }
-    .fare-cell:hover:not(.soldout) { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,.08); }
-    .fare-cell.tier-fir { background: #fef9c3; border-color: #eab308; }
-    .fare-cell.tier-bus { background: #ffe4e6; border-color: #f43f5e; }
-    .fare-cell.tier-eco { background: #f8fafc; border-color: #cbd5e1; }
-    .fare-cell.selected { border: 2.5px solid #16a34a !important; background: #dcfce7 !important; box-shadow: 0 0 0 2px rgba(22,163,74,.25); }
-    .fare-cell.soldout { background: #f1f5f9; color: #94a3b8; cursor: not-allowed; }
-    .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
-    .cal-day { border: 1px solid #e2e8f0; border-radius: 10px; padding: 6px 4px; text-align: center; cursor: pointer; background: #fff; font-size: .78rem; }
-    .cal-day:hover:not(.disabled) { border-color: #dc2626; }
-    .cal-day.cheapest { background: #ecfdf5; border-color: #10b981; }
-    .cal-day.selected { background: #fef08a; border: 2px solid #dc2626; }
-    .cal-day.disabled { background: #f8fafc; color: #cbd5e1; cursor: not-allowed; }
+    .vj-hero {
+        background: linear-gradient(125deg, #d91e2a 0%, #e11d48 55%, #f59e0b 100%);
+        border-radius: 0 0 28px 28px;
+    }
+
+    .vj-step-header {
+        background: linear-gradient(90deg, #facc15, #fde047);
+        border-radius: 16px;
+    }
+
+    .vj-step-dot {
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255,255,255,.7);
+        color: #64748b;
+        font-size: .9rem;
+    }
+
+        .vj-step-dot.active {
+            background: #16a34a;
+            color: #fff;
+            box-shadow: 0 0 0 3px rgba(22,163,74,.25);
+        }
+
+    .fare-cell {
+        cursor: pointer;
+        border: 1.5px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 10px 6px;
+        text-align: center;
+        background: #fff;
+        transition: all .15s;
+        min-height: 76px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+    }
+
+        .fare-cell:hover:not(.soldout) {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0,0,0,.08);
+        }
+
+        .fare-cell.tier-fir {
+            background: #fef9c3;
+            border-color: #eab308;
+        }
+
+        .fare-cell.tier-bus {
+            background: #ffe4e6;
+            border-color: #f43f5e;
+        }
+
+        .fare-cell.tier-eco {
+            background: #f8fafc;
+            border-color: #cbd5e1;
+        }
+
+        .fare-cell.selected {
+            border: 2.5px solid #16a34a !important;
+            background: #dcfce7 !important;
+            box-shadow: 0 0 0 2px rgba(22,163,74,.25);
+        }
+
+        .fare-cell.soldout {
+            background: #f1f5f9;
+            color: #94a3b8;
+            cursor: not-allowed;
+        }
+
+    .cal-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 6px;
+    }
+
+    .cal-day {
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 6px 4px;
+        text-align: center;
+        cursor: pointer;
+        background: #fff;
+        font-size: .78rem;
+    }
+
+        .cal-day:hover:not(.disabled) {
+            border-color: #dc2626;
+        }
+
+        .cal-day.cheapest {
+            background: #ecfdf5;
+            border-color: #10b981;
+        }
+
+        .cal-day.selected {
+            background: #fef08a;
+            border: 2px solid #dc2626;
+        }
+
+        .cal-day.disabled {
+            background: #f8fafc;
+            color: #cbd5e1;
+            cursor: not-allowed;
+        }
 </style>
 
 @if (!daLoc)
@@ -86,7 +178,7 @@
             <div class="row g-2 align-items-end">
                 <div class="col-lg-3 col-md-5">
                     <label class="form-label small fw-bold text-muted mb-1">TỪ (ĐIỂM KHỞI HÀNH)</label>
-                    <select name="maSanBayDi" id="sbDiSelect" class="form-select" onchange="loadFareCalendar()">
+                    <select name="maSanBayDi" id="sbDiSelect" class="form-select" onchange="syncAirportOptions(); loadFareCalendar();">
                         @foreach (var sb in sanBays)
                         {
                             <option value="@sb["MaSanBay"]" selected="@(sb["MaSanBay"].ToString() == (string)ViewBag.MaSanBayDi)">
@@ -104,7 +196,7 @@
 
                 <div class="col-lg-3 col-md-5">
                     <label class="form-label small fw-bold text-muted mb-1">ĐẾN (ĐIỂM ĐẾN)</label>
-                    <select name="maSanBayDen" id="sbDenSelect" class="form-select" onchange="loadFareCalendar()">
+                    <select name="maSanBayDen" id="sbDenSelect" class="form-select" onchange="syncAirportOptions(); loadFareCalendar();">
                         @foreach (var sb in sanBays)
                         {
                             <option value="@sb["MaSanBay"]" selected="@(sb["MaSanBay"].ToString() == (string)ViewBag.MaSanBayDen)">
@@ -424,32 +516,117 @@
                 @if (isRoundTrip)
                 {
                     <h5 class="fw-bold mt-4 mb-2 text-primary">2. Lượt về (@ViewBag.MaSanBayDen → @ViewBag.MaSanBayDi • Ngày @Convert.ToDateTime((string)ViewBag.NgayVe).ToString("dd/MM/yyyy"))</h5>
+
+                    <div class="row g-2 text-center fw-bold small mb-2 px-2 d-none d-md-flex">
+                        <div class="col-md-4 text-start text-muted">CHUYẾN BAY &amp; GIỜ</div>
+                        <div class="col-md-2"><span class="badge w-100 py-2 bg-warning text-dark">HẠNG NHẤT (FIR)</span></div>
+                        <div class="col-md-3"><span class="badge w-100 py-2 bg-danger">THƯƠNG GIA (BUS)</span></div>
+                        <div class="col-md-3"><span class="badge w-100 py-2 bg-success">PHỔ THÔNG (ECO)</span></div>
+                    </div>
+
+                    @if (lichBayVe.Count == 0 && quaCanhVe.Count == 0)
+                    {
+                        <div class="alert alert-warning rounded-4">Không tìm thấy chuyến bay lượt về vào ngày này. Hãy chọn ngày về khác hoặc chọn "Tất cả hãng".</div>
+                    }
+
                     @foreach (var item in lichBayVe)
                     {
                         string maCB = item["MaChuyenBay"].ToString()!;
                         decimal pEco = Convert.ToDecimal(item["GiaECO"]);
                         decimal pBus = Convert.ToDecimal(item["GiaBUS"]);
+                        decimal pFir = Convert.ToDecimal(item["GiaFIR"]);
                         int gEco = Convert.ToInt32(item["GheECO"]);
                         int gBus = Convert.ToInt32(item["GheBUS"]);
 
-                        <div class="card border-0 shadow-sm rounded-4 mb-2 p-2 bg-white">
-                            <div class="row g-2 align-items-center">
-                                <div class="col-md-6">
-                                    <span class="badge bg-primary">@maCB • @item["TenHangHangKhong"]</span>
-                                    <div class="fw-bold">@Convert.ToDateTime(item["NgayGioBay"]).ToString("HH:mm") → @Convert.ToDateTime(item["NgayGioDenDK"]).ToString("HH:mm") (@item["ThoiGianBay"]p)</div>
-                                </div>
-                                <div class="col-6 col-md-3">
-                                    <div class="fare-cell tier-bus @(gBus < soGheCanDat ? "soldout" : "")"
-                                         onclick="@(gBus >= soGheCanDat ? $"pickFare('VE','{maCB}','','BUS',{pBus},{estTaxOneLeg},'{item["MaSanBayDi"]}','{item["MaSanBayDen"]}','{Convert.ToDateTime(item["NgayGioBay"]):dd/MM HH:mm}',this)" : "")">
-                                        <strong class="text-danger">@pBus.ToString("N0")đ</strong>
-                                        <small>BUS (@gBus ghế)</small>
+                        <div class="card border-0 shadow-sm rounded-4 mb-3 overflow-hidden">
+                            <div class="row g-2 p-2 align-items-center">
+                                <div class="col-md-4">
+                                    <div class="p-2 rounded-3 h-100" style="background: #eff6ff; border-left: 4px solid #3b82f6;">
+                                        <div class="d-flex align-items-center justify-content-between mb-1">
+                                            <span class="badge bg-primary">@maCB</span>
+                                            <small class="fw-semibold text-muted">@item["TenHangHangKhong"]</small>
+                                        </div>
+                                        <div class="fs-5 fw-bold text-dark">
+                                            @Convert.ToDateTime(item["NgayGioBay"]).ToString("HH:mm") <span class="text-muted fs-6">→</span> @Convert.ToDateTime(item["NgayGioDenDK"]).ToString("HH:mm")
+                                        </div>
+                                        <div class="small text-muted">@item["ThoiGianBay"] phút • @(Convert.ToInt32(item["LaChuyenQuaCanh"]) == 1 ? item["ThongTinQuaCanh"] : "Bay thẳng")</div>
+                                        <div class="small text-success fw-semibold mt-1">Tổng trống: @item["SoGheTrong"] ghế</div>
                                     </div>
                                 </div>
-                                <div class="col-6 col-md-3">
+
+                                <div class="col-4 col-md-2">
+                                    <div class="fare-cell tier-fir @(gBus < soGheCanDat ? "soldout" : "")"
+                                         onclick="@(gBus >= soGheCanDat ? $"pickFare('VE','{maCB}','','FIR',{pFir},{estTaxOneLeg},'{item["MaSanBayDi"]}','{item["MaSanBayDen"]}','{Convert.ToDateTime(item["NgayGioBay"]):dd/MM HH:mm}',this)" : "")">
+                                        @if (gBus >= soGheCanDat)
+                                        {
+                                            <div class="fw-bold text-dark">@((pFir / 1000m).ToString("N0"))k</div>
+                                            <small class="text-muted" style="font-size:.68rem;">VIP/Phòng chờ</small>
+                                        }
+                                        else
+                                        {
+                                            <small>Hết chỗ</small>
+                                        }
+                                    </div>
+                                </div>
+
+                                <div class="col-4 col-md-3">
+                                    <div class="fare-cell tier-bus @(gBus < soGheCanDat ? "soldout" : "")"
+                                         onclick="@(gBus >= soGheCanDat ? $"pickFare('VE','{maCB}','','BUS',{pBus},{estTaxOneLeg},'{item["MaSanBayDi"]}','{item["MaSanBayDen"]}','{Convert.ToDateTime(item["NgayGioBay"]):dd/MM HH:mm}',this)" : "")">
+                                        @if (gBus >= soGheCanDat)
+                                        {
+                                            <div class="fw-bold text-danger">@pBus.ToString("N0")đ</div>
+                                            <small class="text-muted" style="font-size:.7rem;">Còn @gBus ghế BUS • 30kg</small>
+                                        }
+                                        else
+                                        {
+                                            <small>Hết chỗ BUS</small>
+                                        }
+                                    </div>
+                                </div>
+
+                                <div class="col-4 col-md-3">
                                     <div class="fare-cell tier-eco @(gEco < soGheCanDat ? "soldout" : "")"
                                          onclick="@(gEco >= soGheCanDat ? $"pickFare('VE','{maCB}','','ECO',{pEco},{estTaxOneLeg},'{item["MaSanBayDi"]}','{item["MaSanBayDen"]}','{Convert.ToDateTime(item["NgayGioBay"]):dd/MM HH:mm}',this)" : "")">
-                                        <strong class="text-success">@pEco.ToString("N0")đ</strong>
-                                        <small>ECO (@gEco ghế)</small>
+                                        @if (gEco >= soGheCanDat)
+                                        {
+                                            <div class="fw-bold text-success">@pEco.ToString("N0")đ</div>
+                                            <small class="text-muted" style="font-size:.7rem;">Còn @gEco ghế ECO</small>
+                                        }
+                                        else
+                                        {
+                                            <small>Hết chỗ ECO</small>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="px-3 pb-2 small text-muted bg-light border-top d-none perk-drawer" id="perk_VE_@maCB"></div>
+                        </div>
+                    }
+
+                    <!-- NỐI CHUYẾN LƯỢT VỀ -->
+                    @foreach (var tc in quaCanhVe)
+                    {
+                        string c1 = tc["Chuyen1_Ma"].ToString()!;
+                        string c2 = tc["Chuyen2_Ma"].ToString()!;
+                        decimal baseSum = Convert.ToDecimal(tc["TongGiaVeCoBan"]);
+                        decimal taxSum = Convert.ToBoolean(tc["LaTuyenQuocTe"]) ? 700000m : 300000m;
+                        <div class="card border-primary shadow-sm rounded-4 mb-3 p-3 bg-white">
+                            <div class="row g-2 align-items-center">
+                                <div class="col-md-6">
+                                    <span class="badge bg-primary">Nối chuyến tại @tc["Hub_ThanhPho"] (chờ @tc["ThoiGianNoiChuyenPhut"]p)</span>
+                                    <div class="fw-bold mt-1">@c1 + @c2 • @Convert.ToDateTime(tc["Chuyen1_GioDi"]).ToString("HH:mm") → @Convert.ToDateTime(tc["Chuyen2_GioDen"]).ToString("HH:mm")</div>
+                                </div>
+                                <div class="col-md-3">
+                                    <div class="fare-cell tier-bus" onclick="pickFare('VE','@c1','@c2','BUS',@(baseSum * 2m),@taxSum,'@tc["MaSanBayDi"]','@tc["MaSanBayDen"]','@Convert.ToDateTime(tc["Chuyen1_GioDi"]):dd/MM HH:mm',this)">
+                                        <strong class="text-danger">@((baseSum * 2m).ToString("N0"))đ</strong>
+                                        <small>Thương gia</small>
+                                    </div>
+                                </div>
+                                <div class="col-md-3">
+                                    <div class="fare-cell tier-eco" onclick="pickFare('VE','@c1','@c2','ECO',@baseSum,@taxSum,'@tc["MaSanBayDi"]','@tc["MaSanBayDen"]','@Convert.ToDateTime(tc["Chuyen1_GioDi"]):dd/MM HH:mm',this)">
+                                        <strong class="text-success">@baseSum.ToString("N0")đ</strong>
+                                        <small>Phổ thông</small>
                                     </div>
                                 </div>
                             </div>
@@ -538,10 +715,27 @@
         document.getElementById('ngayVeCol').style.display = r ? 'block' : 'none';
     }
 
+    function syncAirportOptions() {
+        const diSel = document.getElementById('sbDiSelect');
+        const denSel = document.getElementById('sbDenSelect');
+        if (!diSel || !denSel) return;
+
+        const valDi = diSel.value;
+        const valDen = denSel.value;
+
+        Array.from(denSel.options).forEach(opt => {
+            opt.disabled = (opt.value !== '' && opt.value === valDi);
+        });
+        Array.from(diSel.options).forEach(opt => {
+            opt.disabled = (opt.value !== '' && opt.value === valDen);
+        });
+    }
+
     function swapAirports() {
         const a = document.getElementById('sbDiSelect');
         const b = document.getElementById('sbDenSelect');
         [a.value, b.value] = [b.value, a.value];
+        syncAirportOptions();
         loadFareCalendar();
     }
 
@@ -556,13 +750,6 @@
         target.cb = cb; target.cb2 = cb2; target.tier = tier; target.fare = fareAdult; target.tax = taxOne;
         target.text = `${di} → ${den} | ${cb}${cb2 ? '+' + cb2 : ''} (${gio}) • Hạng ${tier}`;
 
-        // Đánh dấu UI
-        document.querySelectorAll('.fare-cell.selected').forEach(x => {
-            if ((dir === 'DI' && !x.closest('[data-ret]')) || dir === 'VE') {
-                // Keep opposite direction if round trip: simple per-section reset
-            }
-        });
-        const cardParent = el.closest('.col-lg-8');
         if (dir === 'DI') {
             document.querySelectorAll('[onclick*="pickFare(\'DI\'"]').forEach(c => c.classList.remove('selected'));
         } else {
@@ -570,8 +757,8 @@
         }
         el.classList.add('selected');
 
-        const perkEl = document.getElementById('perk_DI_' + cb);
-        if (perkEl && dir === 'DI') {
+        const perkEl = document.getElementById('perk_' + dir + '_' + cb);
+        if (perkEl) {
             const perkMap = {
                 'FIR': '✓ Hạng Nhất: Hành lý 40kg + Phòng chờ sang trọng + Suất ăn thượng hạng + Đổi miễn phí trước 72h',
                 'BUS': '✓ Thương gia: Hành lý ký gửi 30kg + Phòng chờ Lotus + Ưu tiên Check-in & An ninh',
@@ -630,6 +817,8 @@
     async function loadFareCalendar() {
         const di = document.getElementById('sbDiSelect').value;
         const den = document.getElementById('sbDenSelect').value;
+        if (!di || !den || di === den) return;
+
         const selectedDi = document.getElementById('ngayDiInput').value;
         try {
             const resp = await fetch(`/Home/GiaTheoThang?di=${di}&den=${den}&thang=${calMonth}&nam=${calYear}&soNguoi=${nl + te}`);
@@ -655,5 +844,32 @@
         document.getElementById('searchForm').submit();
     }
 
-    @if (daLoc) { <text>document.addEventListener('DOMContentLoaded', loadFareCalendar);</text> }
+    document.addEventListener('DOMContentLoaded', function () {
+        syncAirportOptions();
+        syncReturnMinDate();
+
+        const form = document.getElementById('searchForm');
+        form?.addEventListener('submit', function (e) {
+            const di = document.getElementById('sbDiSelect').value;
+            const den = document.getElementById('sbDenSelect').value;
+            if (di && den && di === den) {
+                e.preventDefault();
+                alert('Sân bay đi và sân bay đến không được trùng nhau.');
+                return;
+            }
+
+            const loai = document.getElementById('loaiHanhTrinhInput').value;
+            const ngayDi = document.getElementById('ngayDiInput').value;
+            const ngayVe = document.getElementById('ngayVeInput').value;
+            if (loai === 'KHU_HOI' && ngayVe && ngayVe < ngayDi) {
+                e.preventDefault();
+                alert('Ngày về không được nhỏ hơn ngày đi.');
+            }
+        });
+
+        @if (daLoc)
+        {
+                <text>loadFareCalendar();</text>
+        }
+    });
 </script>

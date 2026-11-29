@@ -68,7 +68,7 @@ namespace QL_DatVeMayBay.Controllers
             ViewBag.IsInternational = loaded.IsIntl;
             ViewBag.TaxPerSeatedPax = loaded.TaxPerSeatedPax;
             ViewBag.EstimatedFareTotal = CalculateEstimatedFareTotal(loaded.Legs, nguoiLon, treEm, emBe);
-            ViewBag.EstimatedTaxTotal = loaded.TaxPerSeatedPax * (nguoiLon + treEm);
+            ViewBag.EstimatedTaxTotal = loaded.TaxPerSeatedPax * nguoiLon + loaded.TaxPerChildPax * treEm;
             ViewBag.MaChuyenBayDi = maChuyenBayDi;
             ViewBag.HangGheDi = hangGheDi;
             ViewBag.MaChuyenBayDi2 = maChuyenBayDi2;

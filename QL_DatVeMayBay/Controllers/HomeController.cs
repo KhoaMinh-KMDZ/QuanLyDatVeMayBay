@@ -49,7 +49,10 @@ namespace QL_DatVeMayBay.Controllers
             await conn.OpenAsync();
 
             var sanBays = new List<Dictionary<string, object>>();
-            using (var cmdSB = new SqlCommand("SELECT MaSanBay, TenSanBay, ThanhPho, QuocGia, KhuVuc, HinhAnhUrl, MoTaDiemDen FROM SanBay WHERE TrangThai = 1 ORDER BY CASE WHEN QuocGia = N'Việt Nam' THEN 0 ELSE 1 END, ThanhPho", conn))
+            using (var cmdSB = new SqlCommand(
+                "SELECT MaSanBay, TenSanBay, ThanhPho, QuocGia, KhuVuc, HinhAnhUrl, MoTaDiemDen " +
+                "FROM SanBay WHERE TrangThai = 1 AND QuocGia = N'Việt Nam' " +
+                "ORDER BY ThanhPho", conn))
             using (var rd = await cmdSB.ExecuteReaderAsync())
             {
                 while (await rd.ReadAsync())
@@ -98,12 +101,17 @@ namespace QL_DatVeMayBay.Controllers
                 }
             }
 
-            bool daLoc = !string.IsNullOrEmpty(maSanBayDi) || !string.IsNullOrEmpty(maSanBayDen) || ngayDi.HasValue || cheDoBay != "ALL" || !string.IsNullOrEmpty(maHang) || !string.IsNullOrEmpty(khungGio);
-            if (!string.IsNullOrEmpty(maSanBayDi) && maSanBayDi == maSanBayDen)
-                ViewBag.SearchWarning = "Sân bay đi và sân bay đến không được trùng nhau.";
-
             string di = string.IsNullOrWhiteSpace(maSanBayDi) ? "SGN" : maSanBayDi.Trim().ToUpperInvariant();
-            string den = string.IsNullOrWhiteSpace(maSanBayDen) ? "DLI" : maSanBayDen.Trim().ToUpperInvariant();
+            string den = string.IsNullOrWhiteSpace(maSanBayDen) ? "HAN" : maSanBayDen.Trim().ToUpperInvariant();
+
+            bool trungSanBay = di == den;
+            if (trungSanBay)
+            {
+                ViewBag.SearchWarning = "Sân bay đi và sân bay đến không được trùng nhau.";
+            }
+
+            bool coThamSoLoc = !string.IsNullOrEmpty(maSanBayDi) || !string.IsNullOrEmpty(maSanBayDen) || ngayDi.HasValue || cheDoBay != "ALL" || !string.IsNullOrEmpty(maHang) || !string.IsNullOrEmpty(khungGio);
+            bool daLoc = coThamSoLoc && !trungSanBay;
 
             ViewBag.SanBays = sanBays;
             ViewBag.Hangs = hangs;

@@ -8,29 +8,43 @@
     int soGheCanChon = ViewBag.SoGheCanChon ?? 1;
     decimal estFare = ViewBag.EstimatedFareTotal ?? 0m;
     decimal estTax = ViewBag.EstimatedTaxTotal ?? 0m;
+
     var firstLeg = legs.First();
-    var lastLeg = legs.Last();
-    string destImg = lastLeg.ContainsKey("HinhAnhDiemDen") && !string.IsNullOrEmpty(lastLeg["HinhAnhDiemDen"]?.ToString())
-        ? lastLeg["HinhAnhDiemDen"].ToString()!
-        : $"/images/destinations/{lastLeg["MaSanBayDen"]}.jpg";
+    var lastOutLeg = legs.LastOrDefault(l => l["HuongBay"]?.ToString() == "DI") ?? legs.Last();
+    bool hasReturn = legs.Any(l => l["HuongBay"]?.ToString() == "VE");
+
+    string destImg = lastOutLeg.ContainsKey("HinhAnhDiemDen") && !string.IsNullOrEmpty(lastOutLeg["HinhAnhDiemDen"]?.ToString())
+        ? lastOutLeg["HinhAnhDiemDen"].ToString()!
+        : $"/images/destinations/{lastOutLeg["MaSanBayDen"]}.jpg";
 }
 
 <style>
     .vj-svc-row {
-        background: #fff; border: 1px solid #e2e8f0; border-radius: 14px;
-        transition: all .15s; box-shadow: 0 2px 8px rgba(15,23,42,.04);
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        transition: all .15s;
+        box-shadow: 0 2px 8px rgba(15,23,42,.04);
     }
-    .vj-svc-row:hover { border-color: #ef4444; box-shadow: 0 6px 16px rgba(15,23,42,.08); }
-    .vj-offcanvas { width: 465px !important; max-width: 96vw !important; }
+
+        .vj-svc-row:hover {
+            border-color: #ef4444;
+            box-shadow: 0 6px 16px rgba(15,23,42,.08);
+        }
+
+    .vj-offcanvas {
+        width: 465px !important;
+        max-width: 96vw !important;
+    }
 </style>
 
 <div class="container py-4">
     <!-- HEADER BƯỚC 3 KIỂU VIETJET -->
     <div class="p-3 mb-4 d-flex flex-wrap justify-content-between align-items-center gap-3 rounded-4 shadow-sm" style="background: linear-gradient(90deg, #facc15, #fde047);">
         <div>
-            <div class="fw-bold small text-uppercase">BƯỚC 3 / 4 • @(draft!.Passengers.Count) HÀNH KHÁCH</div>
+            <div class="fw-bold small text-uppercase">BƯỚC 3 / 4 • @(draft!.Passengers.Count) HÀNH KHÁCH (@(hasReturn ? "KHỨ HỒI" : "MỘT CHIỀU"))</div>
             <div class="fw-bold text-danger fs-5">
-                @firstLeg["ThanhPhoDi"] (@firstLeg["MaSanBayDi"]) → @lastLeg["ThanhPhoDen"] (@lastLeg["MaSanBayDen"])
+                @firstLeg["ThanhPhoDi"] (@firstLeg["MaSanBayDi"]) @(hasReturn ? "⇄" : "→") @lastOutLeg["ThanhPhoDen"] (@lastOutLeg["MaSanBayDen"])
             </div>
         </div>
         <div class="d-flex align-items-center gap-2">
@@ -201,7 +215,10 @@
                                 var l = legs[li];
                                 <li class="nav-item">
                                     <button type="button" class="nav-link py-1 small fw-bold @(li == 0 ? "active bg-danger text-white" : "bg-light text-dark")"
-                                            data-bs-toggle="pill" data-bs-target="#pane_@l["MaChuyenBay"]">
+                                            data-bs-toggle="pill"
+                                            data-bs-target="#pane_@l["MaChuyenBay"]"
+                                            data-route="@l["MaSanBayDi"] → @l["MaSanBayDen"]"
+                                            onclick="switchLegTab(this)">
                                         @l["LegLabel"]
                                     </button>
                                 </li>
@@ -217,14 +234,14 @@
                     <div class="rounded-3 p-2 text-center text-white mb-2 shadow-sm" style="background: linear-gradient(90deg, #b91c1c, #dc2626);">
                         <div class="small opacity-90">Hành khách</div>
                         <div class="fw-bold text-uppercase">@string.Join(", ", draft.Passengers.Where(p => p.LoaiHanhKhach != "Em bé").Select(p => p.TenHanhKhach))</div>
-                        <div class="small bg-white text-dark rounded mt-1 py-1 fw-bold">
-                            @firstLeg["MaSanBayDi"] - @lastLeg["MaSanBayDen"]
+                        <div class="small bg-white text-dark rounded mt-1 py-1 fw-bold" id="drawerRouteLabel">
+                            @firstLeg["MaSanBayDi"] → @firstLeg["MaSanBayDen"]
                         </div>
                     </div>
 
                     <!-- BANNER ẢNH THẬT ĐIỂM ĐẾN GIỐNG VIETJET -->
                     <div class="position-relative rounded-3 overflow-hidden" style="height: 82px;">
-                        <img src="@destImg" onerror="this.src='/images/destinations/@(lastLeg["MaSanBayDen"]).svg'" class="w-100 h-100 object-fit-cover" alt="Destination" />
+                        <img src="@destImg" onerror="this.src='/images/destinations/@(lastOutLeg["MaSanBayDen"]).svg'" class="w-100 h-100 object-fit-cover" alt="Destination" />
                         <div class="position-absolute inset-0 d-flex align-items-center p-2 text-white"
                              style="top:0;left:0;right:0;bottom:0;background:linear-gradient(90deg, rgba(15,23,42,.78), rgba(15,23,42,.2));">
                             <small class="fw-semibold">Chỗ ngồi chuẩn ý cho bạn một chuyến bay thoải mái hài lòng</small>
@@ -242,20 +259,20 @@
                             string huong = leg["HuongBay"].ToString()!;
                             int thuTu = Convert.ToInt32(leg["ThuTuChang"]);
                             string inputName = (huong == "DI" && thuTu == 1) ? "gheDiIds"
-                                             : (huong == "DI" && thuTu == 2) ? "gheDi2Ids"
-                                             : (huong == "VE" && thuTu == 1) ? "gheVeIds"
-                                             : "gheVe2Ids";
+                            : (huong == "DI" && thuTu == 2) ? "gheDi2Ids"
+                            : (huong == "VE" && thuTu == 1) ? "gheVeIds"
+                            : "gheVe2Ids";
 
                             <div class="tab-pane fade @(li == 0 ? "show active" : "")" id="pane_@maCB">
                                 @await Html.PartialAsync("_AircraftSeatMap", null, new ViewDataDictionary(ViewData)
                                 {
                                     { "Leg", leg },
-                                    { "InputName", inputName },
-                                    { "OnChangeFn", "onSeatPick" },
-                                    { "MaxSeats", soGheCanChon }
+                                                        { "InputName", inputName },
+                                                        { "OnChangeFn", "onSeatPick" },
+                                                        { "MaxSeats", soGheCanChon }
                                 })
-                            </div>
-                        }
+                        </div>
+                                                }
                     </div>
                 </div>
 
@@ -293,6 +310,20 @@
             new bootstrap.Offcanvas(el).show();
         }
     });
+
+    function switchLegTab(btn) {
+        document.querySelectorAll('#seatOffcanvas .nav-link').forEach(b => {
+            b.classList.remove('active', 'bg-danger', 'text-white');
+            b.classList.add('bg-light', 'text-dark');
+        });
+        btn.classList.remove('bg-light', 'text-dark');
+        btn.classList.add('active', 'bg-danger', 'text-white');
+
+        const routeLbl = document.getElementById('drawerRouteLabel');
+        if (routeLbl && btn.dataset.route) {
+            routeLbl.textContent = btn.dataset.route;
+        }
+    }
 
     function clearSeatChoices() {
         document.querySelectorAll('input[data-seatid]:checked').forEach(x => x.checked = false);
