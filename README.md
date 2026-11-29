@@ -1,3 +1,5 @@
+<img src="docs/skyvn_banner.svg" alt="SkyVN Air" width="100%" />
+
 # Hệ Thống Đặt Vé Máy Bay Trực Tuyến SkyVN Air (`QL_DatVeMayBay`)
 
 Đồ án môn **Phân tích Thiết kế Hệ thống Thông tin (PTTK HTTT)** xây dựng trên nền tảng **ASP.NET Core MVC (.NET 8) + SQL Server (ADO.NET / Stored Procedures) + SignalR**.
