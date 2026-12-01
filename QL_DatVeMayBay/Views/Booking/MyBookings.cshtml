@@ -12,18 +12,6 @@
         </a>
     </div>
 
-    @if (TempData["Success"] != null)
-    {
-        <div class="alert alert-success fw-bold rounded-4">@TempData["Success"]</div>
-    }
-    @if (TempData["Info"] != null)
-    {
-        <div class="alert alert-info fw-bold rounded-4">@TempData["Info"]</div>
-    }
-    @if (TempData["Error"] != null)
-    {
-        <div class="alert alert-danger fw-bold rounded-4">@TempData["Error"]</div>
-    }
 
     @if (bookings.Count == 0)
     {
@@ -58,8 +46,14 @@
                     <a asp-action="Lookup" asp-route-maDatCho="@pnr" class="btn btn-outline-dark btn-sm fw-semibold">
                         Chi tiết / Check-in / Đổi hủy
                     </a>
-                    <a asp-action="ItineraryForm" asp-route-maDatCho="@pnr" class="btn btn-outline-secondary btn-sm fw-semibold">
-                        <i class="bi bi-file-earmark-text me-1"></i>Xác nhận đặt chỗ (PDF)
+                    <a asp-action="ExportETicketPdf" asp-route-maDatCho="@pnr" class="btn btn-danger btn-sm fw-bold">
+                        <i class="bi bi-file-earmark-pdf me-1"></i>Tải E-Ticket PDF
+                    </a>
+                    <a href="/TaiKhoan/ExportIcs?maDatCho=@pnr" class="btn btn-outline-info btn-sm fw-semibold" title="Thêm lịch bay vào Google/Apple Calendar">
+                        <i class="bi bi-calendar-plus me-1"></i>Lịch (.ics)
+                    </a>
+                    <a href="/HoTro?chuDe=%C4%90%E1%BA%B7t%20v%C3%A9&pnr=@pnr" class="btn btn-outline-secondary btn-sm fw-semibold">
+                        <i class="bi bi-chat-dots me-1"></i>Hỗ trợ
                     </a>
 
                     @if (daTT)
@@ -76,9 +70,12 @@
                         }
                         else
                         {
-                            <button class="btn btn-secondary btn-sm" disabled title="Đã quá 72 giờ kể từ thời điểm thanh toán">
-                                Quá hạn 72h VAT
-                            </button>
+                            <div class="d-inline-flex flex-column align-items-start">
+                                <button class="btn btn-secondary btn-sm" disabled>
+                                    Quá hạn 72h xuất VAT
+                                </button>
+                                <span class="sky-disabled-hint"><i class="bi bi-info-circle"></i>Đã quá 72 giờ từ lúc thanh toán — nhắn CSKH nếu cần hỗ trợ.</span>
+                            </div>
                         }
                     }
                     else if (st == "Chờ thanh toán")

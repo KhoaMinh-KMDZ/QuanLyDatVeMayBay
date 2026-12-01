@@ -27,6 +27,7 @@
 </style>
 
 <div class="container py-4">
+    @await Html.PartialAsync("_BookingStepper", 3)
     <!-- STEP BAR -->
     <div class="card border-0 shadow-sm rounded-4 mb-4 p-3 bg-white">
         <div class="d-flex flex-wrap justify-content-around align-items-center gap-2 small fw-semibold">
@@ -40,10 +41,6 @@
         </div>
     </div>
 
-    @if (TempData["Error"] != null)
-    {
-        <div class="alert alert-danger fw-bold rounded-4">@TempData["Error"]</div>
-    }
     <div id="realtimeAlert" class="alert alert-info d-none fw-semibold rounded-4"></div>
 
     <form method="post" asp-action="HoldSeatsAndProceed" id="bookingForm">

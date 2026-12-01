@@ -1,32 +1,46 @@
-﻿using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.SqlClient;
 using QL_DatVeMayBay.Data;
 using QL_DatVeMayBay.Hubs;
+using QL_DatVeMayBay.Security;
+using QL_DatVeMayBay.Services;
 using System.Data;
 
 namespace QL_DatVeMayBay.Controllers
 {
+    [Authorize(Policy = AuthPolicies.NhanVien)]
     public class AdminController : Controller
     {
         private readonly IHubContext<SeatHub> _hubContext;
         private readonly string _connStr;
+        private readonly IAuditService _audit;
+        private readonly INotificationService _notification;
+        private readonly IAssignmentService _assignment;
+        private readonly ISeatService _seatService;
 
-        public AdminController(IHubContext<SeatHub> hubContext, IConfiguration config)
+        public AdminController(
+            IHubContext<SeatHub> hubContext,
+            IConfiguration config,
+            IAuditService audit,
+            INotificationService notification,
+            IAssignmentService assignment,
+            ISeatService seatService)
         {
             _hubContext = hubContext;
             _connStr = config.GetConnectionString("DefaultConnection")!;
+            _audit = audit;
+            _notification = notification;
+            _assignment = assignment;
+            _seatService = seatService;
         }
 
-        private bool IsStaffLoggedIn() => HttpContext.Session.GetString("UserType") == "NV";
-        private int CurrentRoleId() => HttpContext.Session.GetInt32("RoleID") ?? 0;
+        private string ClientIp() => HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
+        [Authorize(Policy = AuthPolicies.QuanTri)]
         public IActionResult Dashboard()
         {
-            if (!IsStaffLoggedIn())
-                return RedirectToAction("Login", "Account");
-
-            // KPI tổng quan (đồng bộ trạng thái Hóa đơn = 'Đã thanh toán')
             ViewBag.TongDoanhThu = Convert.ToDecimal(DatabaseHelper.ExecuteScalar(
                 "SELECT ISNULL(SUM(TongTien), 0) FROM HoaDon WHERE TrangThai = N'Đã thanh toán'"));
             ViewBag.TongVeDaBan = Convert.ToInt32(DatabaseHelper.ExecuteScalar(
@@ -37,6 +51,11 @@ namespace QL_DatVeMayBay.Controllers
                 "SELECT COUNT(*) FROM KhachHang"));
             ViewBag.PendingPaymentsCount = Convert.ToInt32(DatabaseHelper.ExecuteScalar(
                 "SELECT COUNT(*) FROM GiaoDichThanhToan WHERE TrangThai = N'Chờ duyệt'"));
+            ViewBag.OverdueSlaCount = Convert.ToInt32(DatabaseHelper.ExecuteScalar(
+                "SELECT COUNT(*) FROM dbo.PhanCongXuLy WHERE TrangThai = N'Quá hạn'"));
+            ViewBag.MyOpenTasksCount = Convert.ToInt32(DatabaseHelper.ExecuteScalar(
+                "SELECT COUNT(*) FROM dbo.PhanCongXuLy WHERE MaNVDuocGiao = @NV AND TrangThai IN (N'Đã giao', N'Đã tiếp nhận', N'Đang xử lý', N'Quá hạn')",
+                CommandType.Text, new SqlParameter("@NV", User.GetUserId() ?? "")));
 
             ViewBag.DoanhThuTheoHang = DatabaseHelper.ExecuteQuery("SELECT * FROM vw_BaoCaoDoanhThuTheoHang ORDER BY TongDoanhThuVe DESC");
             ViewBag.TopTuyenBay = DatabaseHelper.ExecuteQuery("SELECT * FROM vw_TopTuyenBayDatNhieuNhat");
@@ -64,16 +83,42 @@ namespace QL_DatVeMayBay.Controllers
             return View();
         }
 
+        [Authorize(Policy = AuthPolicies.QuanTri)]
+        [HttpGet]
+        public IActionResult AuditLog(string? hanhDong = null, string? bang = null, string? tuKhoa = null)
+        {
+            var dt = DatabaseHelper.ExecuteQuery(@"
+                SELECT TOP 200 *
+                FROM dbo.NhatKyHeThong
+                WHERE (@HD IS NULL OR @HD = '' OR HanhDong LIKE '%' + @HD + '%')
+                  AND (@Bang IS NULL OR @Bang = '' OR BangTacDong = @Bang)
+                  AND (@TK IS NULL OR @TK = '' OR MaNguoiThucHien LIKE '%' + @TK + '%' OR KhoaBanGhi LIKE '%' + @TK + '%' OR TenNguoiThucHien LIKE N'%' + @TK + N'%')
+                ORDER BY NgayTao DESC;",
+                CommandType.Text,
+                new SqlParameter("@HD", string.IsNullOrWhiteSpace(hanhDong) ? DBNull.Value : hanhDong.Trim()),
+                new SqlParameter("@Bang", string.IsNullOrWhiteSpace(bang) ? DBNull.Value : bang.Trim()),
+                new SqlParameter("@TK", string.IsNullOrWhiteSpace(tuKhoa) ? DBNull.Value : tuKhoa.Trim()));
+            ViewBag.Logs = dt;
+            ViewBag.HanhDong = hanhDong ?? "";
+            ViewBag.Bang = bang ?? "";
+            ViewBag.TuKhoa = tuKhoa ?? "";
+            return View();
+        }
+
+        [Authorize(Policy = AuthPolicies.QuanTri)]
+        [HttpGet]
+        public IActionResult EmailQueue()
+        {
+            var dt = DatabaseHelper.ExecuteQuery("SELECT TOP 100 * FROM dbo.HangDoiEmail ORDER BY NgayTao DESC;");
+            ViewBag.Emails = dt;
+            return View();
+        }
+
+        [Authorize(Policy = AuthPolicies.VanHanh)]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public IActionResult AddFlight(string maChuyenBay, string maTuyenBay, string maMayBay, DateTime ngayGioBay, DateTime ngayGioDenDK, decimal giaVeCoBan)
+        public async Task<IActionResult> AddFlight(string maChuyenBay, string maTuyenBay, string maMayBay, DateTime ngayGioBay, DateTime ngayGioDenDK, decimal giaVeCoBan)
         {
-            if (!IsStaffLoggedIn() || CurrentRoleId() != 1)
-            {
-                TempData["Error"] = "Chỉ Ban Giám Đốc mới có quyền thêm lịch bay!";
-                return RedirectToAction("Dashboard");
-            }
-
             if (ngayGioDenDK <= ngayGioBay)
             {
                 TempData["Error"] = "Thời gian hạ cánh phải sau giờ khởi hành.";
@@ -89,10 +134,10 @@ namespace QL_DatVeMayBay.Controllers
                     JOIN SanBay sbDen ON tb.MaSanBayDen = sbDen.MaSanBay
                     WHERE tb.MaTuyenBay = @MaTB",
                     CommandType.Text, new SqlParameter("@MaTB", maTuyenBay)));
-                decimal minFare = isIntl == 1 ? QL_DatVeMayBay.Services.FlightPricingHelper.InternationalMinBaseFare : QL_DatVeMayBay.Services.FlightPricingHelper.DomesticMinBaseFare;
-                if (giaVeCoBan < minFare || giaVeCoBan > QL_DatVeMayBay.Services.FlightPricingHelper.MaxBaseFare)
+                decimal minFare = isIntl == 1 ? FlightPricingHelper.InternationalMinBaseFare : FlightPricingHelper.DomesticMinBaseFare;
+                if (giaVeCoBan < minFare || giaVeCoBan > FlightPricingHelper.MaxBaseFare)
                 {
-                    TempData["Error"] = $"Giá vé cơ bản {(isIntl == 1 ? "quốc tế" : "nội địa")} phải nằm trong khung hợp lý {minFare:N0}đ – {QL_DatVeMayBay.Services.FlightPricingHelper.MaxBaseFare:N0}đ.";
+                    TempData["Error"] = $"Giá vé cơ bản {(isIntl == 1 ? "quốc tế" : "nội địa")} phải nằm trong khung hợp lý {minFare:N0}đ – {FlightPricingHelper.MaxBaseFare:N0}đ.";
                     return RedirectToAction("Dashboard");
                 }
                 int thoiGianBay = (int)(ngayGioDenDK - ngayGioBay).TotalMinutes;
@@ -101,11 +146,12 @@ namespace QL_DatVeMayBay.Controllers
                     CommandType.Text,
                     new SqlParameter("@MaMB", maMayBay)));
 
+                string code = maChuyenBay.Trim().ToUpperInvariant();
                 DatabaseHelper.ExecuteNonQuery(@"
                     INSERT INTO ChuyenBay (MaChuyenBay, MaTuyenBay, MaMayBay, NgayGioBay, NgayGioDenDK, ThoiGianBay, GiaVeCoBan, SoGheTrong, TrangThai)
                     VALUES (@MaCB, @MaTB, @MaMB, @GioBay, @GioDen, @ThoiGian, @Gia, @SoGhe, N'Đang mở bán')",
                     CommandType.Text,
-                    new SqlParameter("@MaCB", maChuyenBay.Trim().ToUpperInvariant()),
+                    new SqlParameter("@MaCB", code),
                     new SqlParameter("@MaTB", maTuyenBay),
                     new SqlParameter("@MaMB", maMayBay),
                     new SqlParameter("@GioBay", ngayGioBay),
@@ -114,7 +160,9 @@ namespace QL_DatVeMayBay.Controllers
                     new SqlParameter("@Gia", giaVeCoBan),
                     new SqlParameter("@SoGhe", tongGhe));
 
-                TempData["Success"] = $"Đã thêm lịch chuyến bay {maChuyenBay.ToUpperInvariant()} thành công!";
+                await _audit.LogAsync("NV", User.GetUserId(), User.GetDisplayName(), "ADD_FLIGHT", "ChuyenBay", code,
+                    null, new { maTuyenBay, maMayBay, ngayGioBay, ngayGioDenDK, giaVeCoBan }, ClientIp());
+                TempData["Success"] = $"Đã thêm lịch chuyến bay {code} thành công!";
             }
             catch (Exception ex)
             {
@@ -123,19 +171,14 @@ namespace QL_DatVeMayBay.Controllers
             return RedirectToAction("Dashboard");
         }
 
+        [Authorize(Policy = AuthPolicies.VanHanh)]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public IActionResult UpdateFlightStatus(string maChuyenBay, string trangThai, decimal? giaMoi)
+        public async Task<IActionResult> UpdateFlightStatus(string maChuyenBay, string trangThai, decimal? giaMoi)
         {
-            if (!IsStaffLoggedIn() || CurrentRoleId() != 1)
+            if (giaMoi.HasValue && giaMoi.Value > 0 && (giaMoi.Value < FlightPricingHelper.DomesticMinBaseFare || giaMoi.Value > FlightPricingHelper.MaxBaseFare))
             {
-                TempData["Error"] = "Chỉ Ban Giám Đốc mới có quyền điều chỉnh lịch bay!";
-                return RedirectToAction("Dashboard");
-            }
-
-            if (giaMoi.HasValue && giaMoi.Value > 0 && (giaMoi.Value < QL_DatVeMayBay.Services.FlightPricingHelper.DomesticMinBaseFare || giaMoi.Value > QL_DatVeMayBay.Services.FlightPricingHelper.MaxBaseFare))
-            {
-                TempData["Error"] = $"Giá vé cơ bản điều chỉnh phải từ {QL_DatVeMayBay.Services.FlightPricingHelper.DomesticMinBaseFare:N0}đ đến {QL_DatVeMayBay.Services.FlightPricingHelper.MaxBaseFare:N0}đ.";
+                TempData["Error"] = $"Giá vé cơ bản điều chỉnh phải từ {FlightPricingHelper.DomesticMinBaseFare:N0}đ đến {FlightPricingHelper.MaxBaseFare:N0}đ.";
                 return RedirectToAction("Dashboard");
             }
 
@@ -150,6 +193,8 @@ namespace QL_DatVeMayBay.Controllers
                     new SqlParameter("@TT", trangThai),
                     new SqlParameter("@Gia", giaMoi.HasValue ? giaMoi.Value : DBNull.Value),
                     new SqlParameter("@MaCB", maChuyenBay));
+                await _audit.LogAsync("NV", User.GetUserId(), User.GetDisplayName(), "UPDATE_FLIGHT_STATUS", "ChuyenBay", maChuyenBay,
+                    null, new { trangThai, giaMoi }, ClientIp());
                 TempData["Success"] = $"Đã cập nhật chuyến bay {maChuyenBay} -> {trangThai}.";
             }
             catch (Exception ex)
@@ -159,16 +204,11 @@ namespace QL_DatVeMayBay.Controllers
             return RedirectToAction("Dashboard");
         }
 
+        [Authorize(Policy = AuthPolicies.QuanTri)]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public IActionResult AddPromo(string maKM, string tenKM, decimal phanTramGiam, decimal giamToiDa, decimal donHangToiThieu, int soLuong, DateTime ngayKetThuc)
+        public async Task<IActionResult> AddPromo(string maKM, string tenKM, decimal phanTramGiam, decimal giamToiDa, decimal donHangToiThieu, int soLuong, DateTime ngayKetThuc, DateTime? ngayBatDau = null)
         {
-            if (!IsStaffLoggedIn() || CurrentRoleId() != 1)
-            {
-                TempData["Error"] = "Chỉ Ban Giám Đốc mới có quyền tạo khuyến mãi!";
-                return RedirectToAction("Dashboard");
-            }
-
             if (phanTramGiam <= 0 || phanTramGiam > 50 || giamToiDa < 50000 || donHangToiThieu < 500000 || soLuong <= 0)
             {
                 TempData["Error"] = "Thông số Voucher chưa hợp lý (% giảm 1–50%, giảm tối đa >= 50.000đ, đơn tối thiểu >= 500.000đ).";
@@ -177,19 +217,24 @@ namespace QL_DatVeMayBay.Controllers
 
             try
             {
+                string code = maKM.Trim().ToUpperInvariant();
+                DateTime startDate = ngayBatDau?.Date ?? DateTime.Today;
                 DatabaseHelper.ExecuteNonQuery(@"
                     INSERT INTO KhuyenMai (MaKM, TenKM, PhanTramGiam, GiamToiDa, DonHangToiThieu, SoLuong, NgayBatDau, NgayKetThuc, TrangThai)
-                    VALUES (@MaKM, @TenKM, @PT, @Max, @Min, @SL, CAST(GETDATE() AS date), @End, 1)",
+                    VALUES (@MaKM, @TenKM, @PT, @Max, @Min, @SL, @Start, @End, 1)",
                     CommandType.Text,
-                    new SqlParameter("@MaKM", maKM.Trim().ToUpperInvariant()),
+                    new SqlParameter("@MaKM", code),
                     new SqlParameter("@TenKM", tenKM.Trim()),
                     new SqlParameter("@PT", phanTramGiam),
                     new SqlParameter("@Max", giamToiDa),
                     new SqlParameter("@Min", donHangToiThieu),
                     new SqlParameter("@SL", soLuong),
+                    new SqlParameter("@Start", startDate),
                     new SqlParameter("@End", ngayKetThuc.Date));
 
-                TempData["Success"] = $"Đã phát hành mã khuyến mãi {maKM.ToUpperInvariant()}!";
+                await _audit.LogAsync("NV", User.GetUserId(), User.GetDisplayName(), "ADD_PROMO", "KhuyenMai", code,
+                    null, new { tenKM, phanTramGiam, giamToiDa, startDate, ngayKetThuc }, ClientIp());
+                TempData["Success"] = $"Đã phát hành mã khuyến mãi {code}!";
             }
             catch (Exception ex)
             {
@@ -198,48 +243,45 @@ namespace QL_DatVeMayBay.Controllers
             return RedirectToAction("Dashboard");
         }
 
+        [Authorize(Policy = AuthPolicies.QuanTri)]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public IActionResult TogglePromo(string maKM)
+        public async Task<IActionResult> TogglePromo(string maKM)
         {
-            if (!IsStaffLoggedIn() || CurrentRoleId() != 1)
-            {
-                TempData["Error"] = "Không có quyền thao tác khuyến mãi!";
-                return RedirectToAction("Dashboard");
-            }
-
             DatabaseHelper.ExecuteNonQuery("UPDATE KhuyenMai SET TrangThai = CASE WHEN TrangThai = 1 THEN 0 ELSE 1 END WHERE MaKM = @MaKM",
                 CommandType.Text, new SqlParameter("@MaKM", maKM));
+            await _audit.LogAsync("NV", User.GetUserId(), User.GetDisplayName(), "TOGGLE_PROMO", "KhuyenMai", maKM, null, null, ClientIp());
             TempData["Success"] = $"Đã cập nhật trạng thái mã khuyến mãi {maKM}!";
             return RedirectToAction("Dashboard");
         }
 
+        [Authorize(Policy = AuthPolicies.QuanTri)]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public IActionResult ToggleStaff(string maNV)
+        public async Task<IActionResult> ToggleStaff(string maNV)
         {
-            if (!IsStaffLoggedIn() || CurrentRoleId() != 1 || maNV == "NV001")
+            if (maNV == "NV001" || string.Equals(maNV, User.GetUserId(), StringComparison.OrdinalIgnoreCase))
             {
-                TempData["Error"] = "Thao tác không hợp lệ hoặc thiếu quyền Ban Giám Đốc!";
+                TempData["Error"] = "Không thể khóa tài khoản quản trị gốc hoặc tự khóa chính mình!";
                 return RedirectToAction("Dashboard");
             }
 
             DatabaseHelper.ExecuteNonQuery("UPDATE NhanVien SET TrangThai = CASE WHEN TrangThai = 1 THEN 0 ELSE 1 END WHERE MaNV = @MaNV",
                 CommandType.Text, new SqlParameter("@MaNV", maNV));
+            await _audit.LogAsync("NV", User.GetUserId(), User.GetDisplayName(), "TOGGLE_STAFF", "NhanVien", maNV, null, null, ClientIp());
             TempData["Success"] = $"Đã cập nhật trạng thái tài khoản nhân viên {maNV}!";
             return RedirectToAction("Dashboard");
         }
 
+        [Authorize(Policy = AuthPolicies.QuanTri)]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public IActionResult RunCleanupCursor()
+        public async Task<IActionResult> RunCleanupCursor()
         {
-            if (!IsStaffLoggedIn())
-                return RedirectToAction("Login", "Account");
-
             try
             {
                 var dt = DatabaseHelper.ExecuteQuery("sp_TuDongHuyDonGiuChoHetHan_Cursor", CommandType.StoredProcedure);
+                await _audit.LogAsync("NV", User.GetUserId(), User.GetDisplayName(), "RUN_CLEANUP_CURSOR", "PhieuDatCho", "BATCH", null, new { ReleasedCount = dt.Rows.Count }, ClientIp());
                 TempData["Success"] = $"Đã quét giải phóng {dt.Rows.Count} ghế từ các đơn đặt chỗ quá hạn thanh toán 15 phút!";
             }
             catch (Exception ex)
@@ -249,13 +291,10 @@ namespace QL_DatVeMayBay.Controllers
             return RedirectToAction("Dashboard");
         }
 
-        // BIỂU MẪU 6 (HÌNH 1.7): BÁO CÁO DOANH THU THEO HÃNG VÀ TUYẾN BAY
+        [Authorize(Policy = AuthPolicies.ThuNgan)]
         [HttpGet]
         public IActionResult RevenueReport(int? thang, int? nam)
         {
-            if (!IsStaffLoggedIn())
-                return RedirectToAction("Login", "Account");
-
             DataTable dtHang;
             DataTable dtTuyen;
             if (thang.HasValue && nam.HasValue)
@@ -310,22 +349,18 @@ namespace QL_DatVeMayBay.Controllers
             ViewBag.Nam = nam;
             ViewBag.DoanhThuTheoHang = dtHang;
             ViewBag.TopTuyenBay = dtTuyen;
-            ViewBag.NguoiLap = HttpContext.Session.GetString("UserName") ?? "Quản trị viên";
-            ViewBag.VaiTro = HttpContext.Session.GetString("RoleName") ?? "Quản trị hệ thống";
+            ViewBag.NguoiLap = $"{User.GetDisplayName()} ({User.GetUserId()})";
+            ViewBag.VaiTro = User.GetRoleName();
             return View("RevenueReport");
         }
 
+        [Authorize(Policy = AuthPolicies.ThuNgan)]
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> ApprovePayment(string maGiaoDich, bool chapNhan, string? lyDoTuChoi)
+        public async Task<IActionResult> ApprovePayment(string maGiaoDich, bool chapNhan, string? lyDoTuChoi, string? returnUrl = null)
         {
-            if (!IsStaffLoggedIn() || (CurrentRoleId() != 1 && CurrentRoleId() != 2))
-            {
-                TempData["Error"] = "Chỉ Ban Giám Đốc hoặc Nhân viên Thu ngân mới có quyền duyệt thanh toán chuyển khoản!";
-                return RedirectToAction("Dashboard");
-            }
-
-            string maNV = HttpContext.Session.GetString("UserId") ?? "NV001";
+            string maNV = User.GetUserId()!;
+            string tenNV = User.GetDisplayName();
             string newHd = "HD" + DateTime.Now.ToString("yyMMddHHmm") + Random.Shared.Next(100, 999);
             if (newHd.Length > 15) newHd = newHd[..15];
 
@@ -355,6 +390,19 @@ namespace QL_DatVeMayBay.Controllers
 
                 if (!string.IsNullOrEmpty(maDatCho))
                 {
+                    string? maKH = null;
+                    using (var qKH = new SqlCommand("SELECT MaKH FROM PhieuDatCho WHERE MaDatCho = @Ma;", conn))
+                    {
+                        qKH.Parameters.AddWithValue("@Ma", maDatCho);
+                        maKH = (await qKH.ExecuteScalarAsync())?.ToString();
+                    }
+
+                    await _assignment.CapNhatTrangThaiAsync("DUYET_CHUYEN_KHOAN", maGiaoDich, "Hoàn tất", maNV,
+                        chapNhan ? $"Đã duyệt bởi {tenNV}" : $"Từ chối: {lyDoTuChoi}");
+
+                    await _audit.LogAsync("NV", maNV, tenNV, chapNhan ? "APPROVE_PAYMENT" : "REJECT_PAYMENT",
+                        "GiaoDichThanhToan", maGiaoDich, null, new { maDatCho, chapNhan, lyDoTuChoi }, ClientIp());
+
                     if (chapNhan)
                     {
                         var legsSeats = new List<(string MaCB, int MaGhe)>();
@@ -362,40 +410,59 @@ namespace QL_DatVeMayBay.Controllers
                         {
                             qSeats.Parameters.AddWithValue("@Ma", maDatCho);
                             using var rd = await qSeats.ExecuteReaderAsync();
-                            while (await rd.ReadAsync())
-                                legsSeats.Add((rd.GetString(0), rd.GetInt32(1)));
+                            while (await rd.ReadAsync()) legsSeats.Add((rd.GetString(0), rd.GetInt32(1)));
                         }
                         foreach (var g in legsSeats.GroupBy(x => x.MaCB))
                         {
-                            await _hubContext.Clients.Group($"FLIGHT_{g.Key}").SendAsync("SeatStatusChanged", new
-                            {
-                                maChuyenBay = g.Key,
-                                seatIds = g.Select(x => x.MaGhe).ToList(),
-                                isOccupied = true,
-                                seatState = "sold",
-                                message = $"Vé PNR {maDatCho} đã được Admin duyệt thanh toán."
-                            });
+                            await _seatService.BroadcastSeatChangeAsync(g.Key, g.Select(x => x.MaGhe), true, "sold",
+                                $"Vé PNR {maDatCho} đã được Thu ngân {tenNV} duyệt thanh toán.");
                         }
 
                         await _hubContext.Clients.Group($"PAYMENT_{maDatCho}").SendAsync("PaymentStatusUpdated", new
                         {
                             maDatCho,
                             status = "Thành công",
-                            message = "Admin đã duyệt ảnh chuyển khoản và kích hoạt vé điện tử!"
+                            message = $"Thu ngân {tenNV} đã duyệt chuyển khoản và xuất vé điện tử!"
                         });
+
+                        if (!string.IsNullOrEmpty(maKH))
+                        {
+                            await _notification.GuiAsync("KH", maKH, "DUYET_CHUYEN_KHOAN",
+                                $"Chuyển khoản PNR {maDatCho} đã được duyệt",
+                                $"Thu ngân {tenNV} ({maNV}) đã xác nhận thanh toán cho đơn {maDatCho}. Vé điện tử và hóa đơn đã sẵn sàng!",
+                                $"/Booking/Lookup?maDatCho={maDatCho}",
+                                maDatCho,
+                                "Thông tin",
+                                guiEmail: true);
+                        }
+
                         TempData["Success"] = $"Đã duyệt thanh toán {maGiaoDich} (PNR {maDatCho}) và xuất vé / hóa đơn thành công!";
                     }
                     else
                     {
+                        string reasonText = string.IsNullOrWhiteSpace(lyDoTuChoi)
+                            ? "Ảnh xác nhận chuyển khoản chưa hợp lệ, vui lòng gửi lại!"
+                            : $"Minh chứng bị từ chối: {lyDoTuChoi.Trim()}";
+
                         await _hubContext.Clients.Group($"PAYMENT_{maDatCho}").SendAsync("PaymentStatusUpdated", new
                         {
                             maDatCho,
                             status = "Từ chối",
-                            message = string.IsNullOrWhiteSpace(lyDoTuChoi)
-                                ? "Ảnh xác nhận chuyển khoản chưa hợp lệ, vui lòng gửi lại!"
-                                : $"Minh chứng bị từ chối: {lyDoTuChoi.Trim()}"
+                            message = reasonText
                         });
-                        TempData["Success"] = $"Đã từ chối minh chứng {maGiaoDich} và gửi yêu cầu khách tải lại ảnh.";
+
+                        if (!string.IsNullOrEmpty(maKH))
+                        {
+                            await _notification.GuiAsync("KH", maKH, "TU_CHOI_CHUYEN_KHOAN",
+                                $"Minh chứng chuyển khoản PNR {maDatCho} bị từ chối",
+                                $"{reasonText} (Người kiểm tra: {tenNV}). Vui lòng tải lại ảnh biên lai trong 15 phút.",
+                                $"/Booking/Payment?maDatCho={maDatCho}&maGD={maGiaoDich}",
+                                maDatCho,
+                                "Cảnh báo",
+                                guiEmail: true);
+                        }
+
+                        TempData["Success"] = $"Đã từ chối minh chứng {maGiaoDich} và thông báo khách tải lại ảnh.";
                     }
                 }
             }
@@ -404,6 +471,8 @@ namespace QL_DatVeMayBay.Controllers
                 TempData["Error"] = "Lỗi xử lý duyệt chuyển khoản: " + ex.Message;
             }
 
+            if (!string.IsNullOrWhiteSpace(returnUrl) && Url.IsLocalUrl(returnUrl))
+                return Redirect(returnUrl);
             return RedirectToAction("Dashboard");
         }
     }

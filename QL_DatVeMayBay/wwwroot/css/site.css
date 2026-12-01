@@ -397,3 +397,398 @@ header.sticky-top {
         display: none !important;
     }
 }
+
+/* =========================================================
+   WS7: DESIGN TOKENS, DARK MODE, FLIP-CARDS, SVG MAP, A11Y
+   ========================================================= */
+:root {
+    --sky-radius-sm: 8px;
+    --sky-radius-md: 14px;
+    --sky-radius-lg: 22px;
+    --sky-shadow-sm: 0 4px 16px rgba(15, 23, 42, 0.06);
+    --sky-shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.14);
+}
+
+:focus-visible {
+    outline: 3px solid #f59e0b !important;
+    outline-offset: 2px;
+}
+
+/* Dark Mode support */
+[data-bs-theme="dark"] body {
+    background-color: #0f172a;
+    color: #e2e8f0;
+}
+[data-bs-theme="dark"] .vj-navbar,
+[data-bs-theme="dark"] .card-modern,
+[data-bs-theme="dark"] .card,
+[data-bs-theme="dark"] .bg-white,
+[data-bs-theme="dark"] .vj-search-body {
+    background-color: #1e293b !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+[data-bs-theme="dark"] .bg-light,
+[data-bs-theme="dark"] .table-light {
+    background-color: #0f172a !important;
+    color: #cbd5e1 !important;
+}
+[data-bs-theme="dark"] .vj-nav-link,
+[data-bs-theme="dark"] .text-dark {
+    color: #f1f5f9 !important;
+}
+
+/* Flip-card điểm đến */
+.sky-flip-card {
+    perspective: 1000px;
+    height: 230px;
+    cursor: pointer;
+}
+.sky-flip-inner {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    transform-style: preserve-3d;
+}
+.sky-flip-card:hover .sky-flip-inner,
+.sky-flip-card:focus-within .sky-flip-inner {
+    transform: rotateY(180deg);
+}
+.sky-flip-front, .sky-flip-back {
+    position: absolute;
+    inset: 0;
+    backface-visibility: hidden;
+    border-radius: var(--sky-radius-md);
+    overflow: hidden;
+    box-shadow: var(--sky-shadow-sm);
+}
+.sky-flip-front img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.sky-flip-front .sky-flip-overlay {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(0,0,0,0.05) 35%, rgba(15,23,42,0.82) 100%);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    color: #ffffff;
+}
+.sky-flip-back {
+    transform: rotateY(180deg);
+    background: linear-gradient(135deg, #b91c1c, #173256);
+    color: #ffffff;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+/* Bản đồ đường bay SVG Việt Nam */
+.sky-vn-map-arc {
+    fill: none;
+    stroke: #facc15;
+    stroke-width: 2;
+    stroke-dasharray: 6 5;
+    animation: skyDashFlow 14s linear infinite;
+}
+@keyframes skyDashFlow {
+    to { stroke-dashoffset: -120; }
+}
+.sky-airport-pin {
+    cursor: pointer;
+    transition: transform 0.2s ease;
+}
+.sky-airport-pin:hover circle {
+    r: 7;
+    fill: #facc15;
+}
+
+/* Tắt hiệu ứng khi người dùng bật Giảm chuyển động (WCAG) */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
+
+/* ==========================================================================
+   V4 DESIGN SYSTEM & POWERPOINT FADE PAGE TRANSITIONS (WS-C)
+   ========================================================================== */
+:root {
+    --sky-red: #d71920;
+    --sky-red-dark: #a61117;
+    --sky-yellow: #ffc600;
+    --sky-ink: #1e293b;
+    --sky-surface: #ffffff;
+    --sky-surface-soft: #fff8f8;
+}
+
+[data-bs-theme="dark"] {
+    --sky-ink: #f1f5f9;
+    --sky-surface: #1e293b;
+    --sky-surface-soft: #261a20;
+}
+
+/* 1. PowerPoint-style MPA Fade Transition */
+@view-transition {
+    navigation: auto;
+}
+
+header.sticky-top,
+.sky-staff-header {
+    view-transition-name: sky-header;
+}
+
+.sky-chat-dock {
+    view-transition-name: sky-chat-dock;
+}
+
+::view-transition-old(root) {
+    animation: skyFadeOut 0.26s ease both;
+}
+
+::view-transition-new(root) {
+    animation: skyFadeIn 0.34s ease both;
+}
+
+@keyframes skyFadeOut {
+    from { opacity: 1; }
+    to { opacity: 0; }
+}
+
+@keyframes skyFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+/* Fallback cho trình duyệt chưa hỗ trợ MPA View Transitions */
+main.sky-main-entering {
+    opacity: 0;
+    transition: opacity 0.28s ease;
+}
+
+main.sky-main-entered {
+    opacity: 1;
+}
+
+main.sky-main-leaving {
+    opacity: 0 !important;
+    transition: opacity 0.17s ease;
+}
+
+/* Thanh tiến trình mỏng đầu trang */
+.sky-top-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 3px;
+    background: linear-gradient(90deg, #d71920, #ffc600);
+    z-index: 2000;
+    opacity: 0;
+    pointer-events: none;
+    transition: width 0.35s ease, opacity 0.2s ease;
+}
+
+.sky-top-progress.is-active {
+    width: 82%;
+    opacity: 1;
+}
+
+/* 2. Thanh tiến trình đặt vé 5 bước */
+.sky-stepper {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 16px;
+    background: var(--sky-surface);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 14px;
+    overflow-x: auto;
+}
+
+.sky-step {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #64748b;
+    white-space: nowrap;
+    text-decoration: none;
+}
+
+.sky-step-num {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.78rem;
+    font-weight: 800;
+    background: #e2e8f0;
+    color: #475569;
+    flex-shrink: 0;
+}
+
+.sky-step.is-done {
+    color: #059669;
+}
+
+.sky-step.is-done .sky-step-num {
+    background: #10b981;
+    color: #ffffff;
+}
+
+.sky-step.is-active {
+    color: #d71920;
+    font-weight: 800;
+}
+
+.sky-step.is-active .sky-step-num {
+    background: #d71920;
+    color: #ffffff;
+    box-shadow: 0 0 0 4px rgba(215, 25, 32, 0.16);
+}
+
+.sky-step-sep {
+    flex: 1 1 20px;
+    height: 2px;
+    background: #e2e8f0;
+    min-width: 12px;
+}
+
+.sky-step-sep.is-done {
+    background: #10b981;
+}
+
+/* 3. Thẻ hành động cho trang Tra cứu vé (Lookup Action Cards) */
+.sky-action-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 100%;
+    padding: 16px;
+    border-radius: 14px;
+    border: 1.5px solid rgba(148, 163, 184, 0.3);
+    background: var(--sky-surface);
+    color: inherit;
+    text-decoration: none;
+    text-align: left;
+    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    cursor: pointer;
+    min-height: 112px;
+}
+
+.sky-action-card:hover:not(.is-disabled) {
+    transform: translateY(-3px);
+    border-color: #d71920;
+    box-shadow: 0 10px 24px rgba(215, 25, 32, 0.1);
+}
+
+.sky-action-card.is-active {
+    border-color: #d71920;
+    box-shadow: 0 0 0 3px rgba(215, 25, 32, 0.16);
+}
+
+.sky-action-card.is-disabled {
+    opacity: 0.62;
+    cursor: not-allowed;
+    background: rgba(148, 163, 184, 0.08);
+}
+
+.sky-disabled-hint {
+    font-size: 0.78rem;
+    color: #b45309;
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.sky-help-tip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid #94a3b8;
+    background: transparent;
+    color: #64748b;
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 0;
+    margin-left: 4px;
+    vertical-align: middle;
+}
+
+.sky-help-tip:hover {
+    border-color: #d71920;
+    color: #d71920;
+}
+
+/* 4. Trạng thái rỗng chuẩn */
+.sky-empty-state {
+    text-align: center;
+    padding: 36px 20px;
+    border-radius: 16px;
+    border: 1.5px dashed rgba(148, 163, 184, 0.45);
+    background: var(--sky-surface);
+}
+
+/* 5. Đảm bảo tương phản Dark Mode ở mọi thành phần */
+[data-bs-theme="dark"] .card-modern,
+[data-bs-theme="dark"] .sky-form-sheet,
+[data-bs-theme="dark"] .bg-white {
+    background-color: #1e293b !important;
+    color: #f1f5f9 !important;
+    border-color: #334155 !important;
+}
+
+[data-bs-theme="dark"] .bg-light,
+[data-bs-theme="dark"] .table-light {
+    background-color: #0f172a !important;
+    color: #e2e8f0 !important;
+}
+
+[data-bs-theme="dark"] .text-dark {
+    color: #f1f5f9 !important;
+}
+
+[data-bs-theme="dark"] .vj-navbar {
+    background-color: #0f172a !important;
+    border-bottom: 1px solid #334155;
+}
+
+[data-bs-theme="dark"] .vj-nav-link {
+    color: #e2e8f0 !important;
+}
+
+/* 6. Touch target >= 44px trên di động & Tôn trọng reduced-motion */
+@media (max-width: 767.98px) {
+    .btn, .nav-link, .sky-action-card {
+        min-height: 44px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+        animation: none !important;
+    }
+    main.sky-main-entering,
+    main.sky-main-leaving {
+        transition: none !important;
+        opacity: 1 !important;
+    }
+}

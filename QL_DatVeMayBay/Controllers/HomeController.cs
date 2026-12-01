@@ -1,17 +1,32 @@
-﻿using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
+using QL_DatVeMayBay.Models;
+using QL_DatVeMayBay.Security;
 using QL_DatVeMayBay.Services;
 using System.Data;
+using System.Diagnostics;
 
 namespace QL_DatVeMayBay.Controllers
 {
     public class HomeController : Controller
     {
         private readonly string _connStr;
+        private readonly ILogger<HomeController> _logger;
+        private readonly INotificationService _notification;
+        private readonly IAuditService _audit;
 
-        public HomeController(IConfiguration config)
+        public HomeController(
+            IConfiguration config,
+            ILogger<HomeController> logger,
+            INotificationService notification,
+            IAuditService audit)
         {
             _connStr = config.GetConnectionString("DefaultConnection")!;
+            _logger = logger;
+            _notification = notification;
+            _audit = audit;
         }
 
         public async Task<IActionResult> Index(
@@ -204,6 +219,81 @@ namespace QL_DatVeMayBay.Controllers
             });
         }
 
+        [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+        public IActionResult Error()
+        {
+            var feature = HttpContext.Features.Get<IExceptionHandlerPathFeature>();
+            string traceId = Activity.Current?.Id ?? HttpContext.TraceIdentifier;
+            if (feature?.Error != null)
+            {
+                _logger.LogError(feature.Error, "Lỗi không xử lý tại {Path} (Mã tham chiếu: {TraceId})", feature.Path, traceId);
+            }
+            return View(new ErrorViewModel { RequestId = traceId });
+        }
+
+        public IActionResult AccessDenied(string? returnUrl = null)
+        {
+            Response.StatusCode = StatusCodes.Status403Forbidden;
+            bool isNV = User.IsStaff();
+            bool isKH = User.IsCustomer();
+            string target = returnUrl ?? "";
+            bool isTargetAdmin = target.StartsWith("/Admin", StringComparison.OrdinalIgnoreCase);
+
+            string variant;
+            if (isNV && !isTargetAdmin)
+                variant = "STAFF_IN_CUSTOMER_AREA";
+            else if (isKH && isTargetAdmin)
+                variant = "CUSTOMER_IN_STAFF_AREA";
+            else if (isNV && isTargetAdmin)
+                variant = "STAFF_WRONG_ROLE";
+            else
+                variant = "CUSTOMER_OWNERSHIP";
+
+            ViewBag.Variant = variant;
+            ViewBag.TargetUrl = target;
+            ViewBag.CurrentRoleName = isNV ? User.GetRoleName() : "Hành khách";
+            ViewBag.RequiredRoles = LoginReasonCatalog.ResolveRequiredRolesForPath(target);
+            ViewBag.CanSellAtCounter = User.HasStaffRole(3);
+            return View();
+        }
+
+        [Authorize(Policy = AuthPolicies.NhanVien)]
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> RequestRoleAccess(string targetUrl, string? note)
+        {
+            string maNV = User.GetUserId()!;
+            string tenNV = User.GetDisplayName();
+            string roleName = User.GetRoleName();
+            string safeTarget = string.IsNullOrWhiteSpace(targetUrl) ? "(không rõ trang)" : targetUrl;
+            string reason = string.IsNullOrWhiteSpace(note) ? "Cần bổ sung quyền để hỗ trợ xử lý công việc." : note.Trim();
+
+            await _notification.GuiChoVaiTroAsync(
+                1,
+                "YEU_CAU_CAP_QUYEN",
+                $"Yêu cầu cấp quyền từ {tenNV} ({roleName})",
+                $"Nhân viên {tenNV} ({maNV} – {roleName}) đề nghị cấp quyền truy cập mục {safeTarget}. Lý do: {reason}",
+                "/Admin/NhanSu",
+                maNV,
+                "Cảnh báo");
+
+            await _audit.LogAsync("NV", maNV, tenNV, "REQUEST_ROLE_ACCESS", "NhanVien", maNV, null,
+                new { CurrentRole = roleName, TargetUrl = safeTarget, Note = reason },
+                HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+
+            TempData["Success"] = "Đã gửi đề nghị cấp quyền tới Ban Giám Đốc. Bạn sẽ nhận được thông báo ngay khi Quản trị xem xét.";
+            return Redirect("/Admin/ViecCuaToi");
+        }
+
+        public IActionResult StatusCodeError(int code)
+        {
+            if (code == 403) return View("AccessDenied");
+            ViewBag.StatusCode = code;
+            return View("NotFoundPage");
+        }
+
+        public IActionResult Privacy() => View();
+
         private async Task<List<Dictionary<string, object>>> QueryFeaturedFlightsAsync(SqlConnection conn)
         {
             const string sql = @"
@@ -318,7 +408,5 @@ namespace QL_DatVeMayBay.Controllers
             }
             return list;
         }
-
-        public IActionResult Privacy() => View();
     }
 }

@@ -15,6 +15,7 @@
 }
 
 <div class="container py-4" style="max-width: 820px;">
+    @await Html.PartialAsync("_BookingStepper", txnStatus == "Thành công" ? 5 : 4)
     <!-- STEP BAR -->
     <div class="card border-0 shadow-sm rounded-4 mb-4 p-3 bg-white">
         <div class="d-flex flex-wrap justify-content-around align-items-center gap-2 small fw-semibold">
@@ -28,18 +29,6 @@
         </div>
     </div>
 
-    @if (TempData["Success"] != null)
-    {
-        <div class="alert alert-success rounded-4 fw-semibold">@TempData["Success"]</div>
-    }
-    @if (TempData["Info"] != null)
-    {
-        <div class="alert alert-info rounded-4 fw-semibold">@TempData["Info"]</div>
-    }
-    @if (TempData["Error"] != null)
-    {
-        <div class="alert alert-danger rounded-4 fw-bold">@TempData["Error"]</div>
-    }
     @if (!string.IsNullOrWhiteSpace(rejectReason))
     {
         <div class="alert alert-danger rounded-4">

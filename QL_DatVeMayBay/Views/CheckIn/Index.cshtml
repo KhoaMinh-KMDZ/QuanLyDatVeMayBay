@@ -31,28 +31,23 @@
                 </div>
                 <p class="text-muted small mb-3">Nhập mã đặt chỗ (PNR) và họ tên hành khách để làm thủ tục Check-in và nhận Thẻ lên máy bay điện tử.</p>
                 <form method="get" asp-action="Index" class="row g-2">
-                    <div class="col-md-5">
-                        <input type="text" name="maDatCho" class="form-control form-control-lg" placeholder="Mã PNR (VD: PNR00001)" value="@Context.Request.Query["maDatCho"]" required />
+                    <div class="col-md-3">
+                        <input type="text" name="maDatCho" class="form-control form-control-lg text-uppercase" placeholder="Mã PNR (VD: PNR00001)" value="@Context.Request.Query["maDatCho"]" required />
                     </div>
-                    <div class="col-md-5">
-                        <input type="text" name="tenHanhKhach" class="form-control form-control-lg" placeholder="Họ tên hành khách (tùy chọn)" value="@Context.Request.Query["tenHanhKhach"]" />
+                    <div class="col-md-4">
+                        <input type="text" name="tenHanhKhach" class="form-control form-control-lg" placeholder="Họ tên hành khách" value="@Context.Request.Query["tenHanhKhach"]" />
+                    </div>
+                    <div class="col-md-3">
+                        <input type="text" name="soGiayTo" class="form-control form-control-lg" placeholder="CCCD / Hộ chiếu (khách chưa ĐN)" value="@Context.Request.Query["soGiayTo"]" />
                     </div>
                     <div class="col-md-2">
-                        <button type="submit" class="btn btn-sky btn-lg w-100">Tìm vé</button>
+                        <button type="submit" class="btn btn-vj-red btn-lg w-100">Tìm vé</button>
                     </div>
                 </form>
             </div>
         </div>
     </div>
 
-    @if (TempData["Success"] != null)
-    {
-        <div class="alert alert-success no-print">@TempData["Success"]</div>
-    }
-    @if (TempData["Error"] != null)
-    {
-        <div class="alert alert-danger no-print">@TempData["Error"]</div>
-    }
     @if (ViewBag.Error != null)
     {
         <div class="alert alert-warning text-center no-print">@ViewBag.Error</div>
@@ -190,9 +185,14 @@
 
                     <div class="bg-light px-4 py-2 border-top d-flex flex-wrap justify-content-between align-items-center gap-2 no-print">
                         <span class="small text-muted">Mã vé điện tử: <strong>@maVe</strong> — @v["TenHangGhe"]</span>
-                        <button type="button" onclick="printSingleBoardingPass('bp_@safeId')" class="btn btn-sm btn-outline-danger rounded-pill px-3 fw-bold">
-                            <i class="bi bi-printer me-1"></i>In / Xuất PDF Thẻ này
-                        </button>
+                        <div class="d-flex gap-2">
+                            <a asp-action="BoardingPassPdf" asp-route-maVe="@maVe" class="btn btn-sm btn-danger rounded-pill px-3 fw-bold">
+                                <i class="bi bi-file-earmark-pdf me-1"></i>Tải Boarding Pass PDF (QR)
+                            </a>
+                            <button type="button" onclick="printSingleBoardingPass('bp_@safeId')" class="btn btn-sm btn-outline-danger rounded-pill px-3 fw-bold">
+                                <i class="bi bi-printer me-1"></i>In Thẻ này
+                            </button>
+                        </div>
                     </div>
                 </div>
             }
@@ -209,9 +209,11 @@
                         @if (trangThai == "Đã xuất vé")
                         {
                             <form method="post" asp-action="ConfirmCheckIn">
+                                @Html.AntiForgeryToken()
                                 <input type="hidden" name="maVe" value="@maVe" />
                                 <input type="hidden" name="maDatCho" value="@v["MaDatCho"]" />
                                 <input type="hidden" name="tenHanhKhach" value="@Context.Request.Query["tenHanhKhach"]" />
+                                <input type="hidden" name="soGiayTo" value="@Context.Request.Query["soGiayTo"]" />
                                 <button type="submit" class="btn btn-success rounded-pill px-4">
                                     <i class="bi bi-check2-circle me-1"></i>Xác nhận Check-in &amp; Nhận thẻ
                                 </button>

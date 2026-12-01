@@ -1,5 +1,5 @@
-﻿-- ====================================================================================================
--- HỆ THỐNG: QUẢN LÝ ĐẶT VÉ MÁY BAY SKYVN AIR (PTTK HTTT - V2 PRODUCTION UPGRADE)
+-- ====================================================================================================
+-- HỆ THỐNG: QUẢN LÝ ĐẶT VÉ MÁY BAY SKYVN AIR (PTTK HTTT - V3 PRODUCTION UPGRADE (FULL FRESH BUILD))
 -- SQL Server 2019/2022+ | ADO.NET Stored Procedures | Transactional Concurrency | Filtered Indexes
 -- ====================================================================================================
 SET NOCOUNT ON;
@@ -2216,7 +2216,7 @@ BEGIN
         DELETE FROM @ds;
 
         DECLARE @loaiHT varchar(20) = CASE WHEN @b % 5 = 0 THEN 'KHU_HOI' ELSE 'MOT_CHIEU' END;
-        DECLARE @thueOut money = 150000;
+        DECLARE @thueOut money = 220000;
         INSERT INTO @ds VALUES ('DI', 1, @cbOut, @gheOut, 'ECO', @tenHK, '1998-01-01', @docHK, N'CCCD', @docHK, NULL, N'Việt Nam', N'Người lớn', NULL, @giaOut, @thueOut, @giaOut + @thueOut);
 
         -- Khứ hồi 1 PNR cho mỗi đơn chia hết cho 5
@@ -2241,7 +2241,7 @@ BEGIN
                 ORDER BY g.MaGhe
             );
             IF @gheRet IS NOT NULL
-                INSERT INTO @ds VALUES ('VE', 1, @cbRet, @gheRet, 'ECO', @tenHK, '1998-01-01', @docHK, N'CCCD', @docHK, NULL, N'Việt Nam', N'Người lớn', NULL, @giaRet, 150000, @giaRet + 150000);
+                INSERT INTO @ds VALUES ('VE', 1, @cbRet, @gheRet, 'ECO', @tenHK, '1998-01-01', @docHK, N'CCCD', @docHK, NULL, N'Việt Nam', N'Người lớn', NULL, @giaRet, 220000, @giaRet + 220000);
             ELSE
                 SET @loaiHT = 'MOT_CHIEU';
         END
@@ -2373,3 +2373,1697 @@ UNION ALL SELECT 'VeMayBay',          COUNT(*) FROM VeMayBay
 UNION ALL SELECT 'HoaDon',            COUNT(*) FROM HoaDon
 UNION ALL SELECT 'DanhGiaChuyenBay',  COUNT(*) FROM DanhGiaChuyenBay;
 GO
+
+
+-- >>> MERGED FROM V3_001_Core_Auth_Notifications_Audit_Assignment_Tax.sql
+-- ====================================================================================================
+-- MIGRATION V3_001: NỀN TẢNG, BẢO MẬT, THÔNG BÁO, EMAIL QUEUE, NHẬT KÝ, PHÂN CÔNG, SLA, THUẾ PHÍ
+-- Idempotent: Có thể chạy lặp lại nhiều lần không lỗi trên DB hiện có
+-- ====================================================================================================
+SET NOCOUNT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+USE QL_DatVeMayBay;
+GO
+
+-- 1. MỞ RỘNG BẢNG VaiTro (THÊM VAI TRÒ 5: QUẢN LÝ VẬN HÀNH & 6: NHÂN VIÊN SÂN BAY)
+IF NOT EXISTS (SELECT 1 FROM VaiTro WHERE RoleID = 5)
+    INSERT INTO VaiTro (RoleID, TenRole, MoTa)
+    VALUES (5, N'Quản Lý Vận Hành', N'Điều hành chuyến bay, xử lý hoãn/hủy chuyến, duyệt ngoại lệ hoàn/đổi vượt hạn mức, phân công công việc');
+
+IF NOT EXISTS (SELECT 1 FROM VaiTro WHERE RoleID = 6)
+    INSERT INTO VaiTro (RoleID, TenRole, MoTa)
+    VALUES (6, N'Nhân Viên Sân Bay', N'Check-in tại quầy, in boarding pass, ghi nhận hành lý ký gửi, đóng/mở quầy và báo lên tàu');
+GO
+
+-- 2. MỞ RỘNG BẢNG NhanVien (TRƯỞNG NHÓM, KHÓA TÀI KHOẢN, CA LÀM VIỆC)
+IF COL_LENGTH('NhanVien', 'LaTruongNhom') IS NULL
+    ALTER TABLE NhanVien ADD LaTruongNhom bit NOT NULL CONSTRAINT DF_NhanVien_LaTruongNhom DEFAULT 0;
+IF COL_LENGTH('NhanVien', 'SoLanSaiMatKhau') IS NULL
+    ALTER TABLE NhanVien ADD SoLanSaiMatKhau int NOT NULL CONSTRAINT DF_NhanVien_SoLanSaiMatKhau DEFAULT 0;
+IF COL_LENGTH('NhanVien', 'KhoaDenLuc') IS NULL
+    ALTER TABLE NhanVien ADD KhoaDenLuc datetime NULL;
+IF COL_LENGTH('NhanVien', 'LanDangNhapCuoi') IS NULL
+    ALTER TABLE NhanVien ADD LanDangNhapCuoi datetime NULL;
+IF COL_LENGTH('NhanVien', 'CaLamViec') IS NULL
+    ALTER TABLE NhanVien ADD CaLamViec nvarchar(50) NULL;
+GO
+
+-- Cập nhật trưởng nhóm mặc định cho NV hiện có (Admin, Kế toán trưởng, Tổ trưởng bán vé, Chuyên viên CSKH chính)
+UPDATE NhanVien SET LaTruongNhom = 1 WHERE MaNV IN ('NV001', 'NV002', 'NV003', 'NV004') AND LaTruongNhom = 0;
+GO
+
+-- 3. MỞ RỘNG BẢNG KhachHang (KHÓA ĐĂNG NHẬP, XÁC NHẬN EMAIL, HẠNG THÀNH VIÊN SKYMILE)
+IF COL_LENGTH('KhachHang', 'SoLanSaiMatKhau') IS NULL
+    ALTER TABLE KhachHang ADD SoLanSaiMatKhau int NOT NULL CONSTRAINT DF_KhachHang_SoLanSaiMatKhau DEFAULT 0;
+IF COL_LENGTH('KhachHang', 'KhoaDenLuc') IS NULL
+    ALTER TABLE KhachHang ADD KhoaDenLuc datetime NULL;
+IF COL_LENGTH('KhachHang', 'LanDangNhapCuoi') IS NULL
+    ALTER TABLE KhachHang ADD LanDangNhapCuoi datetime NULL;
+IF COL_LENGTH('KhachHang', 'EmailDaXacNhan') IS NULL
+    ALTER TABLE KhachHang ADD EmailDaXacNhan bit NOT NULL CONSTRAINT DF_KhachHang_EmailDaXacNhan DEFAULT 1;
+IF COL_LENGTH('KhachHang', 'HangThanhVien') IS NULL
+    ALTER TABLE KhachHang ADD HangThanhVien nvarchar(20) NOT NULL CONSTRAINT DF_KhachHang_HangThanhVien DEFAULT N'Thường';
+IF COL_LENGTH('KhachHang', 'TongDiem') IS NULL
+    ALTER TABLE KhachHang ADD TongDiem int NOT NULL CONSTRAINT DF_KhachHang_TongDiem DEFAULT 0;
+IF COL_LENGTH('KhachHang', 'LyDoKhoa') IS NULL
+    ALTER TABLE KhachHang ADD LyDoKhoa nvarchar(255) NULL;
+GO
+
+-- 4. BẢNG TokenBaoMat (QUÊN MẬT KHẨU 30 PHÚT & XÁC NHẬN EMAIL)
+IF OBJECT_ID('dbo.TokenBaoMat', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TokenBaoMat
+    (
+        MaToken       int IDENTITY(1,1) NOT NULL,
+        LoaiNguoiDung varchar(5)        NOT NULL CHECK (LoaiNguoiDung IN ('KH', 'NV')),
+        MaNguoiDung   varchar(10)       NOT NULL,
+        LoaiToken     varchar(30)       NOT NULL CHECK (LoaiToken IN ('RESET_PASSWORD', 'VERIFY_EMAIL')),
+        TokenHash     varchar(128)      NOT NULL UNIQUE,
+        HetHanLuc     datetime          NOT NULL,
+        DaSuDung      bit               NOT NULL DEFAULT 0,
+        NgayTao       datetime          NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT PK_TokenBaoMat PRIMARY KEY (MaToken)
+    );
+    CREATE NONCLUSTERED INDEX IX_TokenBaoMat_User ON dbo.TokenBaoMat (LoaiNguoiDung, MaNguoiDung, LoaiToken, DaSuDung);
+END
+GO
+
+-- 5. BẢNG CauHinhHeThong (THAM SỐ NGHIỆP VỤ & SLA)
+IF OBJECT_ID('dbo.CauHinhHeThong', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.CauHinhHeThong
+    (
+        MaCauHinh  varchar(50)   NOT NULL,
+        GiaTri     nvarchar(200) NOT NULL,
+        MoTa       nvarchar(300) NULL,
+        NgayCapNhat datetime     NOT NULL DEFAULT GETDATE(),
+        NguoiCapNhat varchar(10) NULL,
+        CONSTRAINT PK_CauHinhHeThong PRIMARY KEY (MaCauHinh)
+    );
+END
+GO
+
+MERGE dbo.CauHinhHeThong AS t
+USING (VALUES
+    ('DongBanTruocPhut',    N'60',        N'Số phút đóng bán vé trước giờ khởi hành'),
+    ('DongCheckInOnlinePhut',N'60',       N'Số phút đóng check-in online trước giờ khởi hành'),
+    ('DongCheckInQuayPhut', N'40',        N'Số phút đóng quầy check-in sân bay nội địa trước giờ bay'),
+    ('QuayDauTauPhut',      N'45',        N'Thời gian quay đầu tàu bay tối thiểu giữa 2 chuyến (phút)'),
+    ('NguongDuyetHoanTien', N'5000000',   N'Ngưỡng số tiền hoàn (VNĐ) vượt mức yêu cầu Trưởng nhóm/Vận hành duyệt'),
+    ('SlaTiepNhanPhut',     N'120',       N'SLA tiếp nhận yêu cầu mới (phút)'),
+    ('SlaHuyDoiGio',        N'24',        N'SLA hoàn tất yêu cầu hủy/đổi vé (giờ)'),
+    ('SlaDuyetCkGio',       N'4',         N'SLA duyệt minh chứng chuyển khoản (giờ)'),
+    ('SlaSuaThongTinGio',   N'12',        N'SLA xử lý yêu cầu sửa thông tin vé (giờ)'),
+    ('SlaChatPhut',         N'5',         N'SLA phản hồi tin nhắn chat đầu tiên (phút)'),
+    ('GiaMinNoiDia',        N'390000',    N'Giá vé cơ bản tối thiểu tuyến nội địa (VNĐ)'),
+    ('GiaMinQuocTe',        N'1200000',   N'Giá vé cơ bản tối thiểu tuyến quốc tế (VNĐ)'),
+    ('GiaMaxCoBan',         N'25000000',  N'Giá vé cơ bản tối đa (VNĐ)'),
+    ('PhiDoiEco',           N'350000',    N'Phí đổi vé cố định hạng Phổ thông (VNĐ)'),
+    ('SoLanSaiToiDa',       N'5',         N'Số lần đăng nhập sai tối đa trước khi khóa tạm'),
+    ('ThoiGianKhoaPhut',    N'15',        N'Thời gian khóa tạm tài khoản khi đăng nhập sai (phút)')
+) AS s(MaCauHinh, GiaTri, MoTa)
+ON t.MaCauHinh = s.MaCauHinh
+WHEN NOT MATCHED THEN
+    INSERT (MaCauHinh, GiaTri, MoTa) VALUES (s.MaCauHinh, s.GiaTri, s.MoTa);
+GO
+
+-- 6. BẢNG CauHinhThuePhi (THỐNG NHẤT THUẾ PHÍ TOÀN HỆ THỐNG)
+IF OBJECT_ID('dbo.CauHinhThuePhi', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.CauHinhThuePhi
+    (
+        MaCauHinh int IDENTITY(1,1) NOT NULL,
+        Loai      varchar(20)       NOT NULL CHECK (Loai IN ('NOI_DIA', 'QUOC_TE')),
+        DoiTuong  nvarchar(20)      NOT NULL CHECK (DoiTuong IN (N'Người lớn', N'Trẻ em', N'Em bé')),
+        SoTien    money             NOT NULL CHECK (SoTien >= 0),
+        TuNgay    date              NOT NULL DEFAULT '2026-01-01',
+        DenNgay   date              NULL,
+        TrangThai bit               NOT NULL DEFAULT 1,
+        GhiChu    nvarchar(250)     NULL,
+        CONSTRAINT PK_CauHinhThuePhi PRIMARY KEY (MaCauHinh)
+    );
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM dbo.CauHinhThuePhi WHERE Loai = 'NOI_DIA' AND DoiTuong = N'Người lớn' AND TrangThai = 1)
+BEGIN
+    INSERT INTO dbo.CauHinhThuePhi (Loai, DoiTuong, SoTien, TuNgay, DenNgay, TrangThai, GhiChu) VALUES
+    ('NOI_DIA', N'Người lớn', 220000, '2026-01-01', NULL, 1, N'PSC 100k + Soi chiếu an ninh 20k + Quản trị/VAT 100k'),
+    ('NOI_DIA', N'Trẻ em',    110000, '2026-01-01', NULL, 1, N'50% thuế phí sân bay người lớn nội địa'),
+    ('NOI_DIA', N'Em bé',          0, '2026-01-01', NULL, 1, N'Miễn thuế phí sân bay cho em bé dưới 2 tuổi'),
+    ('QUOC_TE', N'Người lớn', 550000, '2026-01-01', NULL, 1, N'Thuế phí cảng hàng không quốc tế & an ninh'),
+    ('QUOC_TE', N'Trẻ em',    275000, '2026-01-01', NULL, 1, N'50% thuế phí người lớn tuyến quốc tế'),
+    ('QUOC_TE', N'Em bé',          0, '2026-01-01', NULL, 1, N'Miễn thuế phí cho em bé dưới 2 tuổi');
+END
+GO
+
+-- Cập nhật hàm fn_TinhChiTietGiaVe đọc trực tiếp từ bảng CauHinhThuePhi
+CREATE OR ALTER FUNCTION dbo.fn_TinhChiTietGiaVe
+(
+    @GiaCoBan      money,
+    @MaHangGhe     varchar(10),
+    @LoaiHanhKhach nvarchar(20),
+    @LaQuocTe      bit = 0
+)
+RETURNS @Result TABLE
+(
+    GiaSauHang   money,
+    HeSoLoaiHK   decimal(4,2),
+    TienVe       money,
+    ThuePhi      money,
+    TongCong     money
+)
+AS
+BEGIN
+    DECLARE @GiaSauHang money = dbo.fn_TinhGiaVeThucTe(@GiaCoBan, @MaHangGhe);
+    DECLARE @HeSoHK decimal(4,2) = CASE
+        WHEN @LoaiHanhKhach = N'Trẻ em' THEN 0.90
+        WHEN @LoaiHanhKhach = N'Em bé'  THEN 0.10
+        ELSE 1.00
+    END;
+    DECLARE @TienVe money = CASE
+        WHEN @LoaiHanhKhach = N'Em bé' THEN CASE WHEN ROUND(@GiaCoBan * 0.10, -3) < 100000 THEN 100000 ELSE ROUND(@GiaCoBan * 0.10, -3) END
+        ELSE ROUND(@GiaSauHang * @HeSoHK, -3)
+    END;
+
+    DECLARE @LoaiTuyen varchar(20) = CASE WHEN @LaQuocTe = 1 THEN 'QUOC_TE' ELSE 'NOI_DIA' END;
+    DECLARE @ThuePhi money = NULL;
+
+    SELECT TOP 1 @ThuePhi = SoTien
+    FROM dbo.CauHinhThuePhi
+    WHERE Loai = @LoaiTuyen
+      AND DoiTuong = @LoaiHanhKhach
+      AND TrangThai = 1
+      AND TuNgay <= CAST(GETDATE() AS date)
+      AND (DenNgay IS NULL OR DenNgay >= CAST(GETDATE() AS date))
+    ORDER BY TuNgay DESC, MaCauHinh DESC;
+
+    IF @ThuePhi IS NULL
+    BEGIN
+        DECLARE @ThueBase money = CASE WHEN @LaQuocTe = 1 THEN 550000 ELSE 220000 END;
+        SET @ThuePhi = CASE
+            WHEN @LoaiHanhKhach = N'Em bé'  THEN 0
+            WHEN @LoaiHanhKhach = N'Trẻ em' THEN ROUND(@ThueBase * 0.50, -3)
+            ELSE @ThueBase
+        END;
+    END
+
+    INSERT INTO @Result VALUES (@GiaSauHang, @HeSoHK, @TienVe, @ThuePhi, @TienVe + @ThuePhi);
+    RETURN;
+END;
+GO
+
+-- 7. BẢNG ThongBao (IN-APP + REALTIME SIGNALR)
+IF OBJECT_ID('dbo.ThongBao', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.ThongBao
+    (
+        MaThongBao    bigint IDENTITY(1,1) NOT NULL,
+        LoaiNguoiNhan varchar(5)           NOT NULL CHECK (LoaiNguoiNhan IN ('KH', 'NV')),
+        MaNguoiNhan   varchar(10)          NOT NULL,
+        LoaiThongBao  varchar(40)          NOT NULL DEFAULT 'HE_THONG',
+        TieuDe        nvarchar(200)        NOT NULL,
+        NoiDung       nvarchar(1000)       NOT NULL,
+        DuongDan      nvarchar(300)        NULL,
+        MaThamChieu   varchar(50)          NULL,
+        MucDo         nvarchar(20)         NOT NULL DEFAULT N'Thông tin'
+                      CHECK (MucDo IN (N'Thông tin', N'Cảnh báo', N'Khẩn')),
+        DaDoc         bit                  NOT NULL DEFAULT 0,
+        NgayTao       datetime             NOT NULL DEFAULT GETDATE(),
+        NgayDoc       datetime             NULL,
+        CONSTRAINT PK_ThongBao PRIMARY KEY (MaThongBao)
+    );
+    CREATE NONCLUSTERED INDEX IX_ThongBao_Recipient
+    ON dbo.ThongBao (LoaiNguoiNhan, MaNguoiNhan, DaDoc, NgayTao DESC);
+END
+GO
+
+-- 8. BẢNG HangDoiEmail (SMTP HOẶC MÔ PHỎNG DEMO)
+IF OBJECT_ID('dbo.HangDoiEmail', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.HangDoiEmail
+    (
+        MaEmail     bigint IDENTITY(1,1) NOT NULL,
+        DenEmail    varchar(150)         NOT NULL,
+        TieuDe      nvarchar(250)        NOT NULL,
+        NoiDungHtml nvarchar(MAX)        NOT NULL,
+        TrangThai   nvarchar(30)         NOT NULL DEFAULT N'Chờ gửi'
+                    CHECK (TrangThai IN (N'Chờ gửi', N'Đã gửi', N'Đã mô phỏng gửi', N'Lỗi')),
+        SoLanThu    int                  NOT NULL DEFAULT 0,
+        NgayTao     datetime             NOT NULL DEFAULT GETDATE(),
+        NgayGui     datetime             NULL,
+        LoiGanNhat  nvarchar(500)        NULL,
+        CONSTRAINT PK_HangDoiEmail PRIMARY KEY (MaEmail)
+    );
+    CREATE NONCLUSTERED INDEX IX_HangDoiEmail_Status ON dbo.HangDoiEmail (TrangThai, NgayTao ASC);
+END
+GO
+
+-- 9. BẢNG NhatKyHeThong (AUDIT LOG TOÀN HỆ THỐNG)
+IF OBJECT_ID('dbo.NhatKyHeThong', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.NhatKyHeThong
+    (
+        MaNhatKy          bigint IDENTITY(1,1) NOT NULL,
+        LoaiNguoiThucHien varchar(15)          NOT NULL, -- KH | NV | HE_THONG | ANONYMOUS
+        MaNguoiThucHien   varchar(30)          NULL,
+        TenNguoiThucHien  nvarchar(120)        NULL,
+        HanhDong          varchar(80)          NOT NULL,
+        BangTacDong       varchar(60)          NOT NULL,
+        KhoaBanGhi        varchar(80)          NULL,
+        GiaTriCu          nvarchar(MAX)        NULL,
+        GiaTriMoi         nvarchar(MAX)        NULL,
+        DiaChiIP          varchar(64)          NULL,
+        NgayTao           datetime             NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT PK_NhatKyHeThong PRIMARY KEY (MaNhatKy)
+    );
+    CREATE NONCLUSTERED INDEX IX_NhatKy_NgayTao ON dbo.NhatKyHeThong (NgayTao DESC);
+    CREATE NONCLUSTERED INDEX IX_NhatKy_Target  ON dbo.NhatKyHeThong (BangTacDong, KhoaBanGhi);
+END
+GO
+
+-- 10. BẢNG PhanCongXuLy (PHÂN CÔNG CÔNG VIỆC + SLA DÙNG CHUNG)
+IF OBJECT_ID('dbo.PhanCongXuLy', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.PhanCongXuLy
+    (
+        MaPhanCong      int IDENTITY(1,1) NOT NULL,
+        LoaiDoiTuong    varchar(40)       NOT NULL
+                        CHECK (LoaiDoiTuong IN ('HUY_DOI_VE', 'HOAN_TIEN', 'DUYET_CHUYEN_KHOAN', 'SUA_THONG_TIN', 'CHAT_HO_TRO', 'SU_CO_CHUYEN_BAY', 'XUAT_VAT')),
+        MaDoiTuong      varchar(50)       NOT NULL,
+        MaNVPhanCong    varchar(10)       NULL,
+        MaNVDuocGiao    varchar(10)       NULL,
+        NgayGiao        datetime          NOT NULL DEFAULT GETDATE(),
+        HanXuLy         datetime          NOT NULL,
+        TrangThai       nvarchar(30)      NOT NULL DEFAULT N'Đã giao'
+                        CHECK (TrangThai IN (N'Đã giao', N'Đã tiếp nhận', N'Đang xử lý', N'Chờ khách bổ sung', N'Hoàn tất', N'Chuyển giao', N'Quá hạn')),
+        NgayTiepNhan    datetime          NULL,
+        NgayHoanTat     datetime          NULL,
+        DaCanhBaoQuaHan bit               NOT NULL DEFAULT 0,
+        GhiChu          nvarchar(500)     NULL,
+        CONSTRAINT PK_PhanCongXuLy PRIMARY KEY (MaPhanCong),
+        CONSTRAINT FK_PCXL_NVGiao FOREIGN KEY (MaNVPhanCong) REFERENCES NhanVien(MaNV),
+        CONSTRAINT FK_PCXL_NVNhan FOREIGN KEY (MaNVDuocGiao) REFERENCES NhanVien(MaNV)
+    );
+    CREATE NONCLUSTERED INDEX IX_PCXL_Assignee ON dbo.PhanCongXuLy (MaNVDuocGiao, TrangThai, HanXuLy);
+    CREATE NONCLUSTERED INDEX IX_PCXL_Object   ON dbo.PhanCongXuLy (LoaiDoiTuong, MaDoiTuong, TrangThai);
+END
+GO
+
+-- 11. BẢNG LichSuXuLyYeuCau (TIMELINE DÙNG CHUNG)
+IF OBJECT_ID('dbo.LichSuXuLyYeuCau', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.LichSuXuLyYeuCau
+    (
+        MaLichSu          bigint IDENTITY(1,1) NOT NULL,
+        LoaiDoiTuong      varchar(40)          NOT NULL,
+        MaDoiTuong        varchar(50)          NOT NULL,
+        LoaiNguoiThucHien varchar(15)          NOT NULL, -- KH | NV | HE_THONG
+        MaNguoiThucHien   varchar(20)          NULL,
+        TenNguoiThucHien  nvarchar(120)        NOT NULL,
+        HanhDong          nvarchar(150)        NOT NULL,
+        TrangThaiMoi      nvarchar(50)         NULL,
+        GhiChu            nvarchar(1000)       NULL,
+        CongKhaiChoKhach  bit                  NOT NULL DEFAULT 1,
+        NgayTao           datetime             NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT PK_LichSuXuLyYeuCau PRIMARY KEY (MaLichSu)
+    );
+    CREATE NONCLUSTERED INDEX IX_LSXL_Object ON dbo.LichSuXuLyYeuCau (LoaiDoiTuong, MaDoiTuong, NgayTao ASC);
+END
+GO
+
+-- 12. BẢNG ChungTuXacThuc (XÁC THỰC MÃ QR CHỨNG TỪ /Verify/{ma})
+IF OBJECT_ID('dbo.ChungTuXacThuc', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.ChungTuXacThuc
+    (
+        MaXacThuc    varchar(40)    NOT NULL,
+        LoaiChungTu  varchar(40)    NOT NULL,
+        MaThamChieu  varchar(50)    NOT NULL,
+        TieuDe       nvarchar(200)  NOT NULL,
+        NguoiLap     nvarchar(120)  NULL,
+        NguoiDuyet   nvarchar(120)  NULL,
+        NguoiNhan    nvarchar(120)  NULL,
+        TongTien     money          NULL,
+        NgayPhatHanh datetime       NOT NULL DEFAULT GETDATE(),
+        DuLieuTomTat nvarchar(1000) NULL,
+        CONSTRAINT PK_ChungTuXacThuc PRIMARY KEY (MaXacThuc)
+    );
+    CREATE NONCLUSTERED INDEX IX_ChungTuXacThuc_Ref ON dbo.ChungTuXacThuc (LoaiChungTu, MaThamChieu);
+END
+GO
+
+-- 13. CẬP NHẬT SP ĐĂNG NHẬP KHÁCH HÀNG (TRẢ VỀ CẢ TRẠNG THÁI KHÓA ĐỂ XỬ LÝ LOCKOUT CHUẨN)
+CREATE OR ALTER PROCEDURE dbo.sp_DangNhapKhachHang (@TaiKhoan varchar(100))
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT kh.*
+    FROM dbo.KhachHang kh
+    WHERE (kh.Email = @TaiKhoan OR kh.SDT = @TaiKhoan);
+END;
+GO
+
+PRINT N'Migration V3_001 hoàn tất thành công!';
+GO
+
+
+-- >>> MERGED FROM V3_002_WS2_Flights_Operations_FareFamilies.sql
+-- ====================================================================================================
+-- MIGRATION V3_002 (WS2): QUẢN LÝ CHUYẾN BAY, VẬN HÀNH, GÓI GIÁ (FARE FAMILY), SỰ CỐ CHUYẾN BAY
+-- Idempotent: Có thể chạy lặp lại nhiều lần không lỗi
+-- ====================================================================================================
+SET NOCOUNT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+USE QL_DatVeMayBay;
+GO
+
+-- 1. MỞ RỘNG BẢNG ChuyenBay VỚI THUỘC TÍNH VẬN HÀNH THỰC TẾ
+IF COL_LENGTH('ChuyenBay', 'NhaGaDi') IS NULL          ALTER TABLE dbo.ChuyenBay ADD NhaGaDi nvarchar(20) NOT NULL CONSTRAINT DF_CB_NhaGaDi DEFAULT N'T1';
+IF COL_LENGTH('ChuyenBay', 'NhaGaDen') IS NULL         ALTER TABLE dbo.ChuyenBay ADD NhaGaDen nvarchar(20) NOT NULL CONSTRAINT DF_CB_NhaGaDen DEFAULT N'T1';
+IF COL_LENGTH('ChuyenBay', 'QuayCheckIn') IS NULL      ALTER TABLE dbo.ChuyenBay ADD QuayCheckIn nvarchar(30) NULL;
+IF COL_LENGTH('ChuyenBay', 'CongRaTau') IS NULL        ALTER TABLE dbo.ChuyenBay ADD CongRaTau nvarchar(20) NULL;
+IF COL_LENGTH('ChuyenBay', 'BangChuyenHanhLy') IS NULL ALTER TABLE dbo.ChuyenBay ADD BangChuyenHanhLy nvarchar(20) NULL;
+IF COL_LENGTH('ChuyenBay', 'GioCatCanhThucTe') IS NULL ALTER TABLE dbo.ChuyenBay ADD GioCatCanhThucTe datetime NULL;
+IF COL_LENGTH('ChuyenBay', 'GioHaCanhThucTe') IS NULL  ALTER TABLE dbo.ChuyenBay ADD GioHaCanhThucTe datetime NULL;
+IF COL_LENGTH('ChuyenBay', 'SoPhutTre') IS NULL        ALTER TABLE dbo.ChuyenBay ADD SoPhutTre int NOT NULL CONSTRAINT DF_CB_SoPhutTre DEFAULT 0;
+IF COL_LENGTH('ChuyenBay', 'LyDoHoanHuy') IS NULL      ALTER TABLE dbo.ChuyenBay ADD LyDoHoanHuy nvarchar(300) NULL;
+IF COL_LENGTH('ChuyenBay', 'ThongBaoCongKhai') IS NULL ALTER TABLE dbo.ChuyenBay ADD ThongBaoCongKhai nvarchar(500) NULL;
+IF COL_LENGTH('ChuyenBay', 'DongBanTruocPhut') IS NULL ALTER TABLE dbo.ChuyenBay ADD DongBanTruocPhut int NOT NULL CONSTRAINT DF_CB_DongBan DEFAULT 60;
+IF COL_LENGTH('ChuyenBay', 'HanhLyXachTayKg') IS NULL  ALTER TABLE dbo.ChuyenBay ADD HanhLyXachTayKg int NOT NULL CONSTRAINT DF_CB_HLXT DEFAULT 7;
+GO
+
+-- Nới lỏng CHECK constraint TrangThai trên ChuyenBay để hỗ trợ đủ vòng đời vận hành
+DECLARE @chkName nvarchar(128);
+SELECT @chkName = cc.name
+FROM sys.check_constraints cc
+JOIN sys.columns col ON cc.parent_object_id = col.object_id AND cc.parent_column_id = col.column_id
+WHERE cc.parent_object_id = OBJECT_ID('dbo.ChuyenBay') AND col.name = 'TrangThai';
+
+IF @chkName IS NOT NULL
+BEGIN
+    EXEC('ALTER TABLE dbo.ChuyenBay DROP CONSTRAINT [' + @chkName + ']');
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CHK_ChuyenBay_TrangThai_V3')
+BEGIN
+    ALTER TABLE dbo.ChuyenBay ADD CONSTRAINT CHK_ChuyenBay_TrangThai_V3
+    CHECK (TrangThai IN (
+        N'Đang mở bán', N'Hết vé', N'Mở check-in', N'Đóng check-in',
+        N'Đang lên tàu', N'Đã đóng cửa', N'Đã cất cánh', N'Đã hạ cánh',
+        N'Hoãn chuyến', N'Đã hủy', N'Đổi giờ'
+    ));
+END
+GO
+
+-- Điền dữ liệu nhà ga/quầy/cổng mặc định cho chuyến chưa có
+UPDATE dbo.ChuyenBay
+SET QuayCheckIn = ISNULL(QuayCheckIn, N'C01–C06'),
+    CongRaTau = ISNULL(CongRaTau, N'G' + CAST(10 + (ABS(CHECKSUM(MaChuyenBay)) % 15) AS nvarchar(5))),
+    BangChuyenHanhLy = ISNULL(BangChuyenHanhLy, N'B' + CAST(1 + (ABS(CHECKSUM(MaChuyenBay)) % 6) AS nvarchar(5)))
+WHERE QuayCheckIn IS NULL OR CongRaTau IS NULL;
+GO
+
+-- 2. BẢNG LichSuTrangThaiChuyenBay
+IF OBJECT_ID('dbo.LichSuTrangThaiChuyenBay', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.LichSuTrangThaiChuyenBay
+    (
+        MaLichSu      int IDENTITY(1,1) NOT NULL,
+        MaChuyenBay   varchar(20)       NOT NULL,
+        TrangThaiCu   nvarchar(30)      NULL,
+        TrangThaiMoi  nvarchar(30)      NOT NULL,
+        MaNVThucHien  varchar(10)       NULL,
+        LyDo          nvarchar(400)     NULL,
+        NgayCapNhat   datetime          NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT PK_LichSuTrangThaiCB PRIMARY KEY (MaLichSu),
+        CONSTRAINT FK_LSTTCB_CB FOREIGN KEY (MaChuyenBay) REFERENCES dbo.ChuyenBay(MaChuyenBay),
+        CONSTRAINT FK_LSTTCB_NV FOREIGN KEY (MaNVThucHien) REFERENCES dbo.NhanVien(MaNV)
+    );
+    CREATE NONCLUSTERED INDEX IX_LSTTCB_CB ON dbo.LichSuTrangThaiChuyenBay (MaChuyenBay, NgayCapNhat DESC);
+END
+GO
+
+-- 3. BẢNG GoiGia (FARE FAMILY)
+IF OBJECT_ID('dbo.GoiGia', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.GoiGia
+    (
+        MaGoi              varchar(20)   NOT NULL,
+        TenGoi             nvarchar(80)  NOT NULL,
+        MaHangGhe          varchar(10)   NOT NULL,
+        HanhLyXachTayKg    int           NOT NULL DEFAULT 7,
+        HanhLyKyGuiKg      int           NOT NULL DEFAULT 0,
+        ChoPhepDoi         bit           NOT NULL DEFAULT 1,
+        PhiDoi             money         NOT NULL DEFAULT 350000,
+        ChoPhepHoan        bit           NOT NULL DEFAULT 1,
+        PhanTramHoanToiDa  decimal(5,2)  NOT NULL DEFAULT 80.00,
+        DuocChonGheMienPhi bit           NOT NULL DEFAULT 0,
+        DuocUuTienCheckIn  bit           NOT NULL DEFAULT 0,
+        HeSoGia            decimal(4,2)  NOT NULL DEFAULT 1.00,
+        MoTa               nvarchar(300) NULL,
+        TrangThai          bit           NOT NULL DEFAULT 1,
+        CONSTRAINT PK_GoiGia PRIMARY KEY (MaGoi),
+        CONSTRAINT FK_GoiGia_HangGhe FOREIGN KEY (MaHangGhe) REFERENCES dbo.HangGhe(MaHangGhe)
+    );
+END
+GO
+
+MERGE dbo.GoiGia AS t
+USING (VALUES
+    ('ECO_SAVER', N'Phổ thông Tiết kiệm',  'ECO', 7,  0,  1, 450000, 0,  0.00, 0, 0, 1.00, N'Giá siêu tiết kiệm, hành lý xách tay 7kg, đổi chuyến có phí, không hoàn vé (trừ sự cố hãng).'),
+    ('ECO_STD',   N'Phổ thông Tiêu chuẩn', 'ECO', 7,  20, 1, 350000, 1, 80.00, 0, 0, 1.18, N'Gồm 20kg ký gửi, đổi chuyến phí 350k, hoàn đến 80% khi báo trước >72h.'),
+    ('ECO_FLEX',  N'Phổ thông Linh hoạt',  'ECO', 10, 30, 1, 0,      1, 90.00, 1, 1, 1.40, N'Miễn phí đổi chuyến, miễn phí chọn ghế, 30kg ký gửi, hoàn đến 90% trước >72h.'),
+    ('BUS_STD',   N'Thương gia Tiêu chuẩn','BUS', 12, 32, 1, 0,      1, 95.00, 1, 1, 2.00, N'Khoang Thương gia, phòng chờ VIP Lotus, ưu tiên check-in, 32kg ký gửi, miễn phí đổi.'),
+    ('FIR_VIP',   N'Hạng Nhất Đẳng cấp',   'FIR', 14, 40, 1, 0,      1, 100.00,1, 1, 3.50, N'Khoang riêng cao cấp, 40kg ký gửi, xe đưa đón sân đỗ, hoàn/đổi linh hoạt miễn phí.')
+) AS s(MaGoi, TenGoi, MaHangGhe, HLXT, HLKG, Doi, PhiDoi, Hoan, PTHoan, ChonGhe, UuTien, HeSo, MoTa)
+ON t.MaGoi = s.MaGoi
+WHEN NOT MATCHED THEN
+    INSERT (MaGoi, TenGoi, MaHangGhe, HanhLyXachTayKg, HanhLyKyGuiKg, ChoPhepDoi, PhiDoi, ChoPhepHoan, PhanTramHoanToiDa, DuocChonGheMienPhi, DuocUuTienCheckIn, HeSoGia, MoTa, TrangThai)
+    VALUES (s.MaGoi, s.TenGoi, s.MaHangGhe, s.HLXT, s.HLKG, s.Doi, s.PhiDoi, s.Hoan, s.PTHoan, s.ChonGhe, s.UuTien, s.HeSo, s.MoTa, 1);
+GO
+
+IF COL_LENGTH('VeMayBay', 'MaGoiGia') IS NULL
+BEGIN
+    ALTER TABLE dbo.VeMayBay ADD MaGoiGia varchar(20) NULL;
+    ALTER TABLE dbo.VeMayBay ADD CONSTRAINT FK_VeMayBay_GoiGia FOREIGN KEY (MaGoiGia) REFERENCES dbo.GoiGia(MaGoi);
+END
+GO
+
+-- Cập nhật hàm fn_TinhTienHoanTraHuyVe đọc theo Gói giá + Luật 72h
+CREATE OR ALTER FUNCTION dbo.fn_TinhTienHoanTraHuyVe (@MaVe varchar(25))
+RETURNS @KetQua TABLE
+(
+    GiaVeGoc     money,
+    GioConLai    decimal(10,2),
+    PhanTramHoan decimal(5,2),
+    SoTienHoan   money,
+    PhiPhat      money
+)
+AS
+BEGIN
+    DECLARE @GiaVe money, @NgayGioBay datetime, @MaGoi varchar(20), @ChoHoan bit = 1, @MaxHoan decimal(5,2) = 80.00;
+    SELECT @GiaVe = v.GiaVe, @NgayGioBay = cb.NgayGioBay, @MaGoi = v.MaGoiGia
+    FROM dbo.VeMayBay v
+    JOIN dbo.ChuyenBay cb ON v.MaChuyenBay = cb.MaChuyenBay
+    WHERE v.MaVe = @MaVe;
+
+    IF @MaGoi IS NOT NULL
+    BEGIN
+        SELECT @ChoHoan = ChoPhepHoan, @MaxHoan = PhanTramHoanToiDa
+        FROM dbo.GoiGia WHERE MaGoi = @MaGoi;
+    END
+
+    IF @GiaVe IS NOT NULL
+    BEGIN
+        DECLARE @GioConLai decimal(10,2) = DATEDIFF(MINUTE, GETDATE(), @NgayGioBay) / 60.0;
+        DECLARE @PhanTram decimal(5,2) = CASE
+            WHEN @ChoHoan = 0 THEN 0.00
+            WHEN @GioConLai > 72.0 THEN @MaxHoan
+            WHEN @GioConLai > 0    THEN ROUND(@MaxHoan * 0.625, 0) -- mặc định 80% -> 50%
+            ELSE 0.00
+        END;
+        DECLARE @TienHoan money = ROUND(@GiaVe * (@PhanTram / 100.0), -3);
+        DECLARE @Phat money = @GiaVe - @TienHoan;
+        INSERT INTO @KetQua VALUES (@GiaVe, @GioConLai, @PhanTram, @TienHoan, @Phat);
+    END
+    RETURN;
+END;
+GO
+
+-- 4. BẢNG SuCoChuyenBay & KhachBiAnhHuong (QUY TRÌNH HOÃN/HỦY/ĐỔI GIỜ)
+IF OBJECT_ID('dbo.SuCoChuyenBay', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SuCoChuyenBay
+    (
+        MaSuCo      int IDENTITY(1,1) NOT NULL,
+        MaChuyenBay varchar(20)       NOT NULL,
+        LoaiSuCo    nvarchar(30)      NOT NULL CHECK (LoaiSuCo IN (N'Hoãn chuyến', N'Đã hủy', N'Đổi giờ')),
+        GioBayCu    datetime          NOT NULL,
+        GioBayMoi   datetime          NULL,
+        SoPhutTre   int               NOT NULL DEFAULT 0,
+        LyDo        nvarchar(400)     NOT NULL,
+        MaNVTao     varchar(10)       NOT NULL,
+        NgayTao     datetime          NOT NULL DEFAULT GETDATE(),
+        TrangThai   nvarchar(30)      NOT NULL DEFAULT N'Đang xử lý'
+                    CHECK (TrangThai IN (N'Đang xử lý', N'Đã thông báo', N'Đã hoàn tất')),
+        CONSTRAINT PK_SuCoChuyenBay PRIMARY KEY (MaSuCo),
+        CONSTRAINT FK_SuCo_CB FOREIGN KEY (MaChuyenBay) REFERENCES dbo.ChuyenBay(MaChuyenBay),
+        CONSTRAINT FK_SuCo_NV FOREIGN KEY (MaNVTao) REFERENCES dbo.NhanVien(MaNV)
+    );
+END
+GO
+
+IF OBJECT_ID('dbo.KhachBiAnhHuong', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.KhachBiAnhHuong
+    (
+        MaAnhHuong       int IDENTITY(1,1) NOT NULL,
+        MaSuCo           int               NOT NULL,
+        MaVe             varchar(25)       NOT NULL,
+        MaDatCho         varchar(15)       NOT NULL,
+        MaKH             varchar(10)       NOT NULL,
+        PhuongAnChon     nvarchar(40)      NOT NULL DEFAULT N'Chờ khách chọn'
+                         CHECK (PhuongAnChon IN (N'Chờ khách chọn', N'Giữ nguyên giờ mới', N'Đổi chuyến miễn phí', N'Hoàn 100% không phí')),
+        TrangThai        nvarchar(30)      NOT NULL DEFAULT N'Đã thông báo'
+                         CHECK (TrangThai IN (N'Đã thông báo', N'Đang hỗ trợ', N'Đã xử lý')),
+        MaYeuCauLienQuan int               NULL,
+        MaNVHoTro        varchar(10)       NULL,
+        NgayChon         datetime          NULL,
+        GhiChu           nvarchar(300)     NULL,
+        CONSTRAINT PK_KhachBiAnhHuong PRIMARY KEY (MaAnhHuong),
+        CONSTRAINT FK_KBAH_SuCo FOREIGN KEY (MaSuCo) REFERENCES dbo.SuCoChuyenBay(MaSuCo) ON DELETE CASCADE,
+        CONSTRAINT FK_KBAH_Ve   FOREIGN KEY (MaVe)   REFERENCES dbo.VeMayBay(MaVe),
+        CONSTRAINT FK_KBAH_NV   FOREIGN KEY (MaNVHoTro) REFERENCES dbo.NhanVien(MaNV)
+    );
+    CREATE NONCLUSTERED INDEX IX_KBAH_SuCo ON dbo.KhachBiAnhHuong (MaSuCo, TrangThai);
+END
+GO
+
+-- Cập nhật View vw_DanhSachChuyenBayChiTiet để đọc thuế phí từ CauHinhThuePhi & trả thêm cột vận hành
+CREATE OR ALTER VIEW dbo.vw_DanhSachChuyenBayChiTiet AS
+SELECT
+    cb.MaChuyenBay,
+    hhk.MaHang,
+    hhk.TenHang AS TenHangHangKhong,
+    hhk.Logo,
+    mb.MaMayBay,
+    mb.TenMayBay,
+    tb.MaTuyenBay,
+    sbDi.MaSanBay  AS MaSanBayDi,
+    sbDi.TenSanBay AS TenSanBayDi,
+    sbDi.ThanhPho  AS ThanhPhoDi,
+    sbDi.QuocGia   AS QuocGiaDi,
+    sbDen.MaSanBay  AS MaSanBayDen,
+    sbDen.TenSanBay AS TenSanBayDen,
+    sbDen.ThanhPho  AS ThanhPhoDen,
+    sbDen.QuocGia   AS QuocGiaDen,
+    CAST(CASE WHEN sbDi.QuocGia <> N'Việt Nam' OR sbDen.QuocGia <> N'Việt Nam' THEN 1 ELSE 0 END AS bit) AS LaTuyenQuocTe,
+    sbDen.HinhAnhUrl AS HinhAnhDiemDen,
+    ISNULL(sbDen.HinhAnhBannerUrl, sbDen.HinhAnhUrl) AS HinhAnhBannerUrl,
+    sbDen.MoTaDiemDen,
+    cb.NgayGioBay,
+    cb.NgayGioDenDK,
+    cb.ThoiGianBay,
+    cb.GiaVeCoBan,
+    CAST(cb.GiaVeCoBan + ISNULL((
+        SELECT TOP 1 tp.SoTien FROM dbo.CauHinhThuePhi tp
+        WHERE tp.Loai = CASE WHEN sbDi.QuocGia <> N'Việt Nam' OR sbDen.QuocGia <> N'Việt Nam' THEN 'QUOC_TE' ELSE 'NOI_DIA' END
+          AND tp.DoiTuong = N'Người lớn' AND tp.TrangThai = 1
+        ORDER BY tp.TuNgay DESC
+    ), CASE WHEN sbDi.QuocGia <> N'Việt Nam' OR sbDen.QuocGia <> N'Việt Nam' THEN 550000 ELSE 220000 END) AS money) AS GiaHienThiTu,
+    cb.SoGheTrong,
+    mb.TongSoGhe,
+    cb.TrangThai AS TrangThaiChuyenBay,
+    cb.NhaGaDi,
+    cb.NhaGaDen,
+    cb.QuayCheckIn,
+    cb.CongRaTau,
+    cb.BangChuyenHanhLy,
+    cb.GioCatCanhThucTe,
+    cb.GioHaCanhThucTe,
+    cb.SoPhutTre,
+    cb.LyDoHoanHuy,
+    cb.ThongBaoCongKhai,
+    cb.DongBanTruocPhut,
+    cb.HanhLyXachTayKg,
+    CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.ChiTietChuyenBay ct WHERE ct.MaChuyenBay = cb.MaChuyenBay) THEN 1 ELSE 0 END AS int) AS LaChuyenQuaCanh,
+    ISNULL((
+        SELECT TOP 1 sbTG.ThanhPho + N' (' + sbTG.MaSanBay + N' - dừng ' + CAST(ct.ThoiGianDung AS nvarchar(10)) + N' phút)'
+        FROM dbo.ChiTietChuyenBay ct
+        JOIN dbo.SanBay sbTG ON ct.MaSanBayTG = sbTG.MaSanBay
+        WHERE ct.MaChuyenBay = cb.MaChuyenBay
+        ORDER BY ct.ThuTuDung ASC
+    ), N'Bay thẳng') AS ThongTinQuaCanh
+FROM dbo.ChuyenBay cb
+JOIN dbo.TuyenBay tb ON cb.MaTuyenBay = tb.MaTuyenBay
+JOIN dbo.SanBay sbDi ON tb.MaSanBayDi = sbDi.MaSanBay
+JOIN dbo.SanBay sbDen ON tb.MaSanBayDen = sbDen.MaSanBay
+JOIN dbo.MayBay mb ON cb.MaMayBay = mb.MaMayBay
+JOIN dbo.HangHangKhong hhk ON mb.MaHang = hhk.MaHang;
+GO
+
+PRINT N'Migration V3_002 (WS2) hoàn tất thành công!';
+GO
+
+
+-- >>> MERGED FROM V3_003_WS3_Promotions_SkyMiles.sql
+-- ====================================================================================================
+-- MIGRATION V3_003 (WS3): KHUYẾN MÃI NÂNG CAO, LỊCH SỬ DÙNG VOUCHER, CHƯƠNG TRÌNH THÀNH VIÊN SKYMILES
+-- Idempotent: Có thể chạy lặp lại nhiều lần không lỗi
+-- ====================================================================================================
+SET NOCOUNT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+USE QL_DatVeMayBay;
+GO
+
+-- 1. NÂNG CẤP BẢNG KhuyenMai
+IF COL_LENGTH('KhuyenMai', 'LoaiKM') IS NULL           ALTER TABLE dbo.KhuyenMai ADD LoaiKM varchar(30) NOT NULL CONSTRAINT DF_KM_Loai DEFAULT 'PHAN_TRAM';
+IF COL_LENGTH('KhuyenMai', 'GiaTriGiam') IS NULL       ALTER TABLE dbo.KhuyenMai ADD GiaTriGiam money NOT NULL CONSTRAINT DF_KM_GiaTri DEFAULT 0;
+IF COL_LENGTH('KhuyenMai', 'ApDungChoHang') IS NULL    ALTER TABLE dbo.KhuyenMai ADD ApDungChoHang varchar(50) NULL;
+IF COL_LENGTH('KhuyenMai', 'ApDungChoTuyen') IS NULL   ALTER TABLE dbo.KhuyenMai ADD ApDungChoTuyen varchar(100) NULL;
+IF COL_LENGTH('KhuyenMai', 'ApDungChoHangGhe') IS NULL ALTER TABLE dbo.KhuyenMai ADD ApDungChoHangGhe varchar(50) NULL;
+IF COL_LENGTH('KhuyenMai', 'ApDungChoGoiGia') IS NULL  ALTER TABLE dbo.KhuyenMai ADD ApDungChoGoiGia varchar(50) NULL;
+IF COL_LENGTH('KhuyenMai', 'DoiTuong') IS NULL         ALTER TABLE dbo.KhuyenMai ADD DoiTuong nvarchar(40) NOT NULL CONSTRAINT DF_KM_DoiTuong DEFAULT N'Tất cả';
+IF COL_LENGTH('KhuyenMai', 'ApDungTheoNgay') IS NULL   ALTER TABLE dbo.KhuyenMai ADD ApDungTheoNgay nvarchar(20) NOT NULL CONSTRAINT DF_KM_TheoNgay DEFAULT N'Ngày đặt';
+IF COL_LENGTH('KhuyenMai', 'NgayBayTu') IS NULL        ALTER TABLE dbo.KhuyenMai ADD NgayBayTu date NULL;
+IF COL_LENGTH('KhuyenMai', 'NgayBayDen') IS NULL       ALTER TABLE dbo.KhuyenMai ADD NgayBayDen date NULL;
+IF COL_LENGTH('KhuyenMai', 'GioiHanMoiKhach') IS NULL  ALTER TABLE dbo.KhuyenMai ADD GioiHanMoiKhach int NOT NULL CONSTRAINT DF_KM_GioiHan DEFAULT 1;
+IF COL_LENGTH('KhuyenMai', 'SoLuongDaDung') IS NULL    ALTER TABLE dbo.KhuyenMai ADD SoLuongDaDung int NOT NULL CONSTRAINT DF_KM_DaDung DEFAULT 0;
+IF COL_LENGTH('KhuyenMai', 'KhongCongDonVoiKM') IS NULL ALTER TABLE dbo.KhuyenMai ADD KhongCongDonVoiKM bit NOT NULL CONSTRAINT DF_KM_KhongCD DEFAULT 1;
+IF COL_LENGTH('KhuyenMai', 'MoTa') IS NULL             ALTER TABLE dbo.KhuyenMai ADD MoTa nvarchar(400) NULL;
+IF COL_LENGTH('KhuyenMai', 'DieuKienChiTiet') IS NULL  ALTER TABLE dbo.KhuyenMai ADD DieuKienChiTiet nvarchar(600) NULL;
+IF COL_LENGTH('KhuyenMai', 'HinhAnh') IS NULL          ALTER TABLE dbo.KhuyenMai ADD HinhAnh varchar(255) NULL;
+GO
+
+-- Cập nhật mô tả mặc định cho các voucher hiện hữu
+UPDATE dbo.KhuyenMai SET DoiTuong = N'Thành viên mới', MoTa = N'Dành riêng cho thành viên mới đăng ký SkyVN Air.' WHERE MaKM = 'NEWFLYER' AND MoTa IS NULL;
+UPDATE dbo.KhuyenMai SET DoiTuong = N'Sinh viên', MoTa = N'Ưu đãi tiếp sức mùa thi & du lịch sinh viên.' WHERE MaKM = 'STUDENTFLY' AND MoTa IS NULL;
+UPDATE dbo.KhuyenMai SET DoiTuong = N'Doanh nghiệp', MoTa = N'Chiết khấu đặt vé công tác dành cho khách hàng doanh nghiệp.' WHERE MaKM = 'CORPFIRST' AND MoTa IS NULL;
+UPDATE dbo.KhuyenMai SET ApDungChoHangGhe = 'BUS', MoTa = N'Ưu đãi đặc quyền khoang Thương gia.' WHERE MaKM = 'VIPBAY' AND MoTa IS NULL;
+GO
+
+-- Thêm voucher mẫu các loại mới (SO_TIEN_CO_DINH, FLASH_SALE, MIEN_PHI_DICH_VU)
+IF NOT EXISTS (SELECT 1 FROM dbo.KhuyenMai WHERE MaKM = 'GIAM200K')
+    INSERT INTO dbo.KhuyenMai (MaKM, TenKM, LoaiKM, PhanTramGiam, GiaTriGiam, GiamToiDa, DonHangToiThieu, NgayBatDau, NgayKetThuc, SoLuong, GioiHanMoiKhach, DoiTuong, MoTa, DieuKienChiTiet, TrangThai)
+    VALUES ('GIAM200K', N'Giảm thẳng 200.000đ mọi chặng nội địa', 'SO_TIEN_CO_DINH', 0, 200000, 200000, 1200000, '2026-01-01', '2027-12-31', 500, 2, N'Tất cả', N'Trừ trực tiếp 200.000đ cho đơn từ 1.200.000đ.', N'Áp dụng tất cả chặng bay nội địa, tối đa 2 lần/khách.', 1);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.KhuyenMai WHERE MaKM = 'FLASHSGN')
+    INSERT INTO dbo.KhuyenMai (MaKM, TenKM, LoaiKM, PhanTramGiam, GiaTriGiam, GiamToiDa, DonHangToiThieu, NgayBatDau, NgayKetThuc, SoLuong, GioiHanMoiKhach, ApDungChoTuyen, DoiTuong, MoTa, DieuKienChiTiet, TrangThai)
+    VALUES ('FLASHSGN', N'Flash Sale Đường bay Vàng SGN ↔ HAN', 'FLASH_SALE', 25, 0, 600000, 1000000, '2026-01-01', '2027-12-31', 100, 1, 'SGN-HAN,HAN-SGN', N'Tất cả', N'Siêu giảm giá 25% tối đa 600k riêng tuyến TP.HCM ↔ Hà Nội.', N'Chỉ áp dụng cho tuyến SGN-HAN và HAN-SGN, số lượng có hạn 100 lượt.', 1);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.KhuyenMai WHERE MaKM = 'GOLDVIP')
+    INSERT INTO dbo.KhuyenMai (MaKM, TenKM, LoaiKM, PhanTramGiam, GiaTriGiam, GiamToiDa, DonHangToiThieu, NgayBatDau, NgayKetThuc, SoLuong, GioiHanMoiKhach, DoiTuong, MoTa, DieuKienChiTiet, TrangThai)
+    VALUES ('GOLDVIP', N'Đặc quyền Hội viên Vàng & Bạch Kim', 'PHAN_TRAM', 15, 0, 1200000, 1500000, '2026-01-01', '2027-12-31', 300, 5, N'Hạng Vàng trở lên', N'Giảm 15% cho hội viên SkyMiles hạng Vàng và Bạch kim.', N'Yêu cầu hạng thành viên Vàng hoặc Bạch kim.', 1);
+GO
+
+-- 2. BẢNG LichSuDungKhuyenMai (RÀNG BUỘC 1 KHÁCH KHÔNG DÙNG QUÁ GIỚI HẠN + HOÀN LƯỢT KHI HỦY)
+IF OBJECT_ID('dbo.LichSuDungKhuyenMai', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.LichSuDungKhuyenMai
+    (
+        MaLichSu   int IDENTITY(1,1) NOT NULL,
+        MaKM       varchar(20)       NOT NULL,
+        MaKH       varchar(10)       NOT NULL,
+        MaDatCho   varchar(15)       NOT NULL,
+        SoTienGiam money             NOT NULL DEFAULT 0,
+        NgayDung   datetime          NOT NULL DEFAULT GETDATE(),
+        TrangThai  nvarchar(20)      NOT NULL DEFAULT N'Đã dùng'
+                   CHECK (TrangThai IN (N'Đã dùng', N'Hoàn lại')),
+        CONSTRAINT PK_LichSuDungKM PRIMARY KEY (MaLichSu),
+        CONSTRAINT FK_LSDKM_KM  FOREIGN KEY (MaKM)     REFERENCES dbo.KhuyenMai(MaKM),
+        CONSTRAINT FK_LSDKM_KH  FOREIGN KEY (MaKH)     REFERENCES dbo.KhachHang(MaKH),
+        CONSTRAINT FK_LSDKM_PDC FOREIGN KEY (MaDatCho) REFERENCES dbo.PhieuDatCho(MaDatCho)
+    );
+    CREATE NONCLUSTERED INDEX IX_LSDKM_Check ON dbo.LichSuDungKhuyenMai (MaKM, MaKH, TrangThai);
+END
+GO
+
+-- 3. BẢNG DiemThuong (CHƯƠNG TRÌNH THÀNH VIÊN SKYMILES)
+IF OBJECT_ID('dbo.DiemThuong', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.DiemThuong
+    (
+        MaGiaoDichDiem bigint IDENTITY(1,1) NOT NULL,
+        MaKH           varchar(10)          NOT NULL,
+        MaDatCho       varchar(15)          NULL,
+        Diem           int                  NOT NULL,
+        Loai           nvarchar(20)         NOT NULL CHECK (Loai IN (N'Tích', N'Đổi', N'Hết hạn', N'Điều chỉnh')),
+        LyDo           nvarchar(250)        NULL,
+        NgayTao        datetime             NOT NULL DEFAULT GETDATE(),
+        HanDung        date                 NULL,
+        CONSTRAINT PK_DiemThuong PRIMARY KEY (MaGiaoDichDiem),
+        CONSTRAINT FK_DiemThuong_KH FOREIGN KEY (MaKH) REFERENCES dbo.KhachHang(MaKH)
+    );
+    CREATE NONCLUSTERED INDEX IX_DiemThuong_KH ON dbo.DiemThuong (MaKH, NgayTao DESC);
+END
+GO
+
+-- 4. CẬP NHẬT sp_DatVeMayBay_Batch ĐỂ KIỂM TRA VOUCHER CHẶT CHẼ Ở SERVER + GHI LichSuDungKhuyenMai
+CREATE OR ALTER PROCEDURE dbo.sp_DatVeMayBay_Batch
+    @MaDatCho           varchar(15),
+    @MaKH               varchar(10),
+    @LoaiHanhTrinh      varchar(20)  = 'MOT_CHIEU',
+    @MaKM               varchar(20)  = NULL,
+    @NguoiLienHe        nvarchar(60) = NULL,
+    @SDTLienHe          varchar(20)  = NULL,
+    @EmailLienHe        varchar(100) = NULL,
+    @GhiChu             nvarchar(255) = NULL,
+    @DSVe               ChiTietDatVe_Type READONLY
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        IF NOT EXISTS (SELECT 1 FROM @DSVe)
+            RAISERROR(N'Danh sách hành khách/vé đặt không được để trống!', 16, 1);
+
+        DECLARE @ChuyenKeys TABLE (MaChuyenBay varchar(20) PRIMARY KEY);
+        INSERT INTO @ChuyenKeys SELECT DISTINCT MaChuyenBay FROM @DSVe;
+
+        DECLARE @LockDummy int;
+        SELECT @LockDummy = COUNT(*)
+        FROM dbo.ChuyenBay cb WITH (UPDLOCK, HOLDLOCK)
+        JOIN @ChuyenKeys ck ON cb.MaChuyenBay = ck.MaChuyenBay;
+
+        -- 1. Kiểm tra chuyến bay hợp lệ & chưa đóng bán
+        IF EXISTS (
+            SELECT 1 FROM @ChuyenKeys ck
+            LEFT JOIN dbo.ChuyenBay cb ON ck.MaChuyenBay = cb.MaChuyenBay
+            WHERE cb.MaChuyenBay IS NULL
+               OR cb.TrangThai <> N'Đang mở bán'
+               OR cb.NgayGioBay <= DATEADD(MINUTE, ISNULL(cb.DongBanTruocPhut, 60), GETDATE())
+        )
+            RAISERROR(N'Chuyến bay đã đóng bán (trước giờ bay 60 phút) hoặc không còn mở bán!', 16, 1);
+
+        -- 2. Kiểm tra số ghế trống
+        IF EXISTS (
+            SELECT 1
+            FROM (SELECT MaChuyenBay, COUNT(*) AS SoGheCan FROM @DSVe WHERE MaGhe IS NOT NULL GROUP BY MaChuyenBay) req
+            JOIN dbo.ChuyenBay cb ON req.MaChuyenBay = cb.MaChuyenBay
+            WHERE cb.SoGheTrong < req.SoGheCan
+        )
+            RAISERROR(N'Số ghế còn trống trên một chặng không đủ cho số lượng hành khách!', 16, 1);
+
+        -- 3. Tranh chấp ghế đồng thời
+        IF EXISTS (
+            SELECT 1 FROM @DSVe ds
+            JOIN dbo.VeMayBay v WITH (UPDLOCK, HOLDLOCK)
+              ON v.MaChuyenBay = ds.MaChuyenBay AND v.MaGhe = ds.MaGhe
+            WHERE ds.MaGhe IS NOT NULL
+              AND v.TrangThai IN (N'Đã đặt chỗ', N'Đã xuất vé', N'Đã Check-in')
+        )
+            RAISERROR(N'Ghế bạn chọn vừa có hành khách khác giữ chỗ hoặc đặt trước! Vui lòng chọn ghế khác.', 16, 1);
+
+        -- 4. Trùng số giấy tờ
+        IF EXISTS (
+            SELECT 1 FROM @DSVe ds
+            JOIN dbo.VeMayBay v WITH (HOLDLOCK)
+              ON v.MaChuyenBay = ds.MaChuyenBay AND v.SoGiayTo = ds.SoGiayTo
+            WHERE ds.SoGiayTo IS NOT NULL AND ds.SoGiayTo <> ''
+              AND ds.LoaiHanhKhach <> N'Em bé'
+              AND v.TrangThai IN (N'Đã đặt chỗ', N'Đã xuất vé', N'Đã Check-in')
+        )
+            RAISERROR(N'Số CCCD/Hộ chiếu của hành khách đã có vé hiệu lực trên cùng chuyến bay này!', 16, 1);
+
+        -- 5. Hộ chiếu 6 tháng cho quốc tế
+        IF EXISTS (
+            SELECT 1
+            FROM @DSVe ds
+            JOIN dbo.ChuyenBay cb ON ds.MaChuyenBay = cb.MaChuyenBay
+            JOIN dbo.TuyenBay tb ON cb.MaTuyenBay = tb.MaTuyenBay
+            JOIN dbo.SanBay sbDi ON tb.MaSanBayDi = sbDi.MaSanBay
+            JOIN dbo.SanBay sbDen ON tb.MaSanBayDen = sbDen.MaSanBay
+            WHERE (sbDi.QuocGia <> N'Việt Nam' OR sbDen.QuocGia <> N'Việt Nam')
+              AND (ds.LoaiGiayTo <> N'Hộ chiếu' OR ds.HanHoChieu IS NULL OR ds.HanHoChieu < DATEADD(MONTH, 6, CAST(cb.NgayGioBay AS date)))
+        )
+            RAISERROR(N'Chặng bay quốc tế yêu cầu Hộ chiếu còn hiệu lực tối thiểu 6 tháng kể từ ngày bay!', 16, 1);
+
+        -- 6. Logic khứ hồi >= 2h
+        DECLARE @MaxArrivalOut datetime, @MinDepartRet datetime;
+        SELECT @MaxArrivalOut = MAX(cb.NgayGioDenDK) FROM @DSVe ds JOIN dbo.ChuyenBay cb ON ds.MaChuyenBay = cb.MaChuyenBay WHERE ds.HuongBay = 'DI';
+        SELECT @MinDepartRet = MIN(cb.NgayGioBay)    FROM @DSVe ds JOIN dbo.ChuyenBay cb ON ds.MaChuyenBay = cb.MaChuyenBay WHERE ds.HuongBay = 'VE';
+        IF @MaxArrivalOut IS NOT NULL AND @MinDepartRet IS NOT NULL AND @MinDepartRet < DATEADD(HOUR, 2, @MaxArrivalOut)
+            RAISERROR(N'Chuyến lượt về phải khởi hành sau giờ hạ cánh lượt đi tối thiểu 2 tiếng!', 16, 1);
+
+        -- 7. Tính tổng tiền & áp dụng Khuyến mãi nâng cao (kiểm tra giới hạn/khách, tuyến, hãng, hạng thành viên)
+        DECLARE @TongTienGoc money = 0;
+        SELECT @TongTienGoc = ISNULL(SUM(GiaVe), 0) FROM @DSVe;
+
+        DECLARE @TienGiam money = 0;
+        DECLARE @AppliedKM varchar(20) = NULL;
+        IF @MaKM IS NOT NULL AND LTRIM(RTRIM(@MaKM)) <> ''
+        BEGIN
+            SET @MaKM = UPPER(LTRIM(RTRIM(@MaKM)));
+            DECLARE @LoaiKM varchar(30), @PhanTram decimal(5,2), @GiaTriGiam money, @GiamMax money, @ToiThieu money,
+                    @ConLai int, @GioiHanKhach int, @ApHang varchar(50), @ApTuyen varchar(100), @ApHangGhe varchar(50),
+                    @DoiTuong nvarchar(40), @NgayBayTu date, @NgayBayDen date;
+
+            SELECT @LoaiKM = LoaiKM, @PhanTram = PhanTramGiam, @GiaTriGiam = GiaTriGiam, @GiamMax = GiamToiDa,
+                   @ToiThieu = DonHangToiThieu, @ConLai = SoLuong, @GioiHanKhach = GioiHanMoiKhach,
+                   @ApHang = ApDungChoHang, @ApTuyen = ApDungChoTuyen, @ApHangGhe = ApDungChoHangGhe,
+                   @DoiTuong = DoiTuong, @NgayBayTu = NgayBayTu, @NgayBayDen = NgayBayDen
+            FROM dbo.KhuyenMai WITH (UPDLOCK)
+            WHERE MaKM = @MaKM AND TrangThai = 1 AND CAST(GETDATE() AS date) BETWEEN NgayBatDau AND NgayKetThuc;
+
+            IF @ConLai IS NULL
+                RAISERROR(N'Mã khuyến mãi không tồn tại, đã tạm dừng hoặc đã hết hạn!', 16, 1);
+            IF @ConLai <= 0
+                RAISERROR(N'Mã khuyến mãi đã hết lượt sử dụng!', 16, 1);
+            IF @TongTienGoc < @ToiThieu
+                RAISERROR(N'Đơn hàng chưa đạt giá trị tối thiểu để áp dụng mã khuyến mãi này!', 16, 1);
+
+            -- Kiểm tra giới hạn số lần dùng trên mỗi khách hàng
+            DECLARE @DaDungByKH int = (SELECT COUNT(*) FROM dbo.LichSuDungKhuyenMai WHERE MaKM = @MaKM AND MaKH = @MaKH AND TrangThai = N'Đã dùng');
+            IF @DaDungByKH >= ISNULL(@GioiHanKhach, 1)
+                RAISERROR(N'Bạn đã sử dụng mã khuyến mãi này đạt giới hạn cho phép!', 16, 1);
+
+            -- Kiểm tra đối tượng hội viên
+            IF @DoiTuong = N'Hạng Vàng trở lên'
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM dbo.KhachHang WHERE MaKH = @MaKH AND HangThanhVien IN (N'Vàng', N'Bạch kim'))
+                    RAISERROR(N'Mã khuyến mãi này chỉ áp dụng cho hội viên hạng Vàng hoặc Bạch kim!', 16, 1);
+            END
+            ELSE IF @DoiTuong = N'Doanh nghiệp'
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM dbo.KhachHang WHERE MaKH = @MaKH AND LoaiKhachHang = N'Doanh nghiệp')
+                    RAISERROR(N'Mã khuyến mãi này chỉ áp dụng cho khách hàng Doanh nghiệp!', 16, 1);
+            END
+
+            -- Kiểm tra điều kiện tuyến bay (nếu có)
+            IF @ApTuyen IS NOT NULL AND LTRIM(RTRIM(@ApTuyen)) <> ''
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM @DSVe ds
+                    JOIN dbo.ChuyenBay cb ON ds.MaChuyenBay = cb.MaChuyenBay
+                    WHERE CHARINDEX(cb.MaTuyenBay, @ApTuyen) > 0
+                )
+                    RAISERROR(N'Mã khuyến mãi không áp dụng cho tuyến bay bạn đã chọn!', 16, 1);
+            END
+
+            -- Kiểm tra điều kiện hãng bay (nếu có)
+            IF @ApHang IS NOT NULL AND LTRIM(RTRIM(@ApHang)) <> ''
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM @DSVe ds
+                    JOIN dbo.ChuyenBay cb ON ds.MaChuyenBay = cb.MaChuyenBay
+                    JOIN dbo.MayBay mb ON cb.MaMayBay = mb.MaMayBay
+                    WHERE CHARINDEX(mb.MaHang, @ApHang) > 0
+                )
+                    RAISERROR(N'Mã khuyến mãi không áp dụng cho hãng hàng không đã chọn!', 16, 1);
+            END
+
+            -- Kiểm tra ngày bay áp dụng (nếu có)
+            IF @NgayBayTu IS NOT NULL AND EXISTS (SELECT 1 FROM @DSVe ds JOIN dbo.ChuyenBay cb ON ds.MaChuyenBay = cb.MaChuyenBay WHERE CAST(cb.NgayGioBay AS date) < @NgayBayTu)
+                RAISERROR(N'Ngày bay không nằm trong thời gian áp dụng của mã khuyến mãi!', 16, 1);
+            IF @NgayBayDen IS NOT NULL AND EXISTS (SELECT 1 FROM @DSVe ds JOIN dbo.ChuyenBay cb ON ds.MaChuyenBay = cb.MaChuyenBay WHERE CAST(cb.NgayGioBay AS date) > @NgayBayDen)
+                RAISERROR(N'Ngày bay vượt quá thời gian áp dụng của mã khuyến mãi!', 16, 1);
+
+            IF @LoaiKM = 'SO_TIEN_CO_DINH'
+                SET @TienGiam = @GiaTriGiam;
+            ELSE
+                SET @TienGiam = ROUND(@TongTienGoc * (@PhanTram / 100.0), -3);
+
+            IF @GiamMax > 0 AND @TienGiam > @GiamMax SET @TienGiam = @GiamMax;
+            IF @TienGiam > @TongTienGoc SET @TienGiam = @TongTienGoc;
+
+            UPDATE dbo.KhuyenMai
+            SET SoLuong = SoLuong - 1,
+                SoLuongDaDung = SoLuongDaDung + 1,
+                TrangThai = CASE WHEN SoLuong - 1 <= 0 THEN 0 ELSE TrangThai END
+            WHERE MaKM = @MaKM;
+
+            SET @AppliedKM = @MaKM;
+        END
+
+        DECLARE @TongSauGiam money = CASE WHEN @TongTienGoc - @TienGiam < 0 THEN 0 ELSE @TongTienGoc - @TienGiam END;
+
+        DECLARE @MinFlightTime datetime = (SELECT MIN(cb.NgayGioBay) FROM @ChuyenKeys ck JOIN dbo.ChuyenBay cb ON ck.MaChuyenBay = cb.MaChuyenBay);
+        DECLARE @HanTT datetime = DATEADD(MINUTE, 15, GETDATE());
+        IF @HanTT > DATEADD(MINUTE, -60, @MinFlightTime)
+            SET @HanTT = DATEADD(MINUTE, -60, @MinFlightTime);
+
+        DECLARE @LaQuaCanh bit = CASE WHEN EXISTS (SELECT 1 FROM @DSVe WHERE ThuTuChang > 1) THEN 1 ELSE 0 END;
+
+        INSERT INTO dbo.PhieuDatCho
+        (
+            MaDatCho, MaKH, NgayDat, LoaiHanhTrinh, MaDatChoLienKet, LaHanhTrinhQuaCanh,
+            NguoiLienHe, SDTLienHe, EmailLienHe, TongTienGoc, MaKM, TienGiam, TongTienSauGiam,
+            HanThanhToan, TrangThai, GhiChu
+        )
+        VALUES
+        (
+            @MaDatCho, @MaKH, GETDATE(), @LoaiHanhTrinh, NULL, @LaQuaCanh,
+            @NguoiLienHe, @SDTLienHe, @EmailLienHe, @TongTienGoc, @AppliedKM, @TienGiam, @TongSauGiam,
+            @HanTT, N'Chờ thanh toán', @GhiChu
+        );
+
+        IF @AppliedKM IS NOT NULL
+        BEGIN
+            INSERT INTO dbo.LichSuDungKhuyenMai (MaKM, MaKH, MaDatCho, SoTienGiam, NgayDung, TrangThai)
+            VALUES (@AppliedKM, @MaKH, @MaDatCho, @TienGiam, GETDATE(), N'Đã dùng');
+        END
+
+        INSERT INTO dbo.ChangBayDatCho (MaDatCho, HuongBay, ThuTuChang, MaChuyenBay, LaQuaCanh)
+        SELECT DISTINCT @MaDatCho, HuongBay, ThuTuChang, MaChuyenBay, CASE WHEN ThuTuChang > 1 THEN 1 ELSE 0 END
+        FROM @DSVe;
+
+        INSERT INTO dbo.VeMayBay
+        (
+            MaVe, MaDatCho, HuongBay, ThuTuChang, MaChuyenBay, MaGhe, MaHangGhe,
+            TenHanhKhach, NgaySinh, CCCD_HanhKhach, LoaiGiayTo, SoGiayTo, HanHoChieu, QuocTich,
+            LoaiHanhKhach, NguoiLonDiCung, GiaCoBan, ThuePhi, PhiChonGhe, GiaVe, TrangThai
+        )
+        SELECT
+            @MaDatCho + '-' + RIGHT('00' + CAST(ROW_NUMBER() OVER (ORDER BY HuongBay, ThuTuChang, LoaiHanhKhach, TenHanhKhach) AS varchar(4)), 2),
+            @MaDatCho, HuongBay, ThuTuChang, MaChuyenBay, MaGhe, MaHangGhe,
+            TenHanhKhach, NgaySinh, ISNULL(NULLIF(CCCD_HanhKhach, ''), SoGiayTo), LoaiGiayTo, SoGiayTo, HanHoChieu, ISNULL(QuocTich, N'Việt Nam'),
+            LoaiHanhKhach, NguoiLonDiCung, GiaCoBan, ThuePhi, 0, GiaVe, N'Đã đặt chỗ'
+        FROM @DSVe;
+
+        COMMIT TRANSACTION;
+        SELECT @MaDatCho AS MaDatCho, @TongSauGiam AS TongTienThanhToan, @HanTT AS HanThanhToan,
+               DATEDIFF(SECOND, GETDATE(), @HanTT) AS RemainingSeconds,
+               N'Giữ chỗ thành công trong 15 phút!' AS ThongBao;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        DECLARE @ErrNo int = ERROR_NUMBER();
+        DECLARE @ErrMsg nvarchar(4000) = ERROR_MESSAGE();
+        IF @ErrNo IN (2601, 2627)
+            SET @ErrMsg = N'Ghế hoặc số giấy tờ hành khách vừa bị đặt trước trong tích tắc. Vui lòng kiểm tra lại!';
+        ELSE IF @ErrNo = 1205
+            SET @ErrMsg = N'Hệ thống đang xử lý đồng thời nhiều giao dịch trên cùng chuyến bay (Deadlock). Vui lòng thử lại ngay!';
+        RAISERROR(@ErrMsg, 16, 1);
+    END CATCH
+END;
+GO
+
+-- Cập nhật Cursor dọn đơn giữ chỗ hết hạn: hoàn lại lượt mã khuyến mãi khi đơn hết hạn!
+CREATE OR ALTER PROCEDURE dbo.sp_TuDongHuyDonGiuChoHetHan_Cursor
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @ReleasedSeats TABLE (MaChuyenBay varchar(20), MaGhe int, MaDatCho varchar(15));
+    DECLARE @MaDatCho varchar(15), @MaKMRefund varchar(20);
+
+    DECLARE cur_DonHetHan CURSOR LOCAL FAST_FORWARD FOR
+        SELECT MaDatCho
+        FROM dbo.PhieuDatCho WITH (UPDLOCK, READPAST)
+        WHERE TrangThai = N'Chờ thanh toán' AND HanThanhToan < GETDATE();
+
+    OPEN cur_DonHetHan;
+    FETCH NEXT FROM cur_DonHetHan INTO @MaDatCho;
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        BEGIN TRANSACTION;
+        IF EXISTS (SELECT 1 FROM dbo.PhieuDatCho WHERE MaDatCho = @MaDatCho AND TrangThai = N'Chờ thanh toán' AND HanThanhToan < GETDATE())
+        BEGIN
+            INSERT INTO @ReleasedSeats (MaChuyenBay, MaGhe, MaDatCho)
+            SELECT v.MaChuyenBay, v.MaGhe, @MaDatCho
+            FROM dbo.VeMayBay v
+            WHERE v.MaDatCho = @MaDatCho AND v.MaGhe IS NOT NULL AND v.TrangThai = N'Đã đặt chỗ';
+
+            SELECT @MaKMRefund = MaKM FROM dbo.PhieuDatCho WHERE MaDatCho = @MaDatCho;
+
+            UPDATE dbo.PhieuDatCho SET TrangThai = N'Hết hạn giữ chỗ' WHERE MaDatCho = @MaDatCho;
+            UPDATE dbo.VeMayBay SET TrangThai = N'Đã hủy' WHERE MaDatCho = @MaDatCho AND TrangThai = N'Đã đặt chỗ';
+            UPDATE dbo.GiaoDichThanhToan SET TrangThai = N'Hết hạn', NgayCapNhat = GETDATE()
+            WHERE MaDatCho = @MaDatCho AND TrangThai = N'Chờ thanh toán';
+
+            -- Hoàn lượt dùng Voucher
+            IF @MaKMRefund IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.LichSuDungKhuyenMai WHERE MaDatCho = @MaDatCho AND TrangThai = N'Đã dùng')
+            BEGIN
+                UPDATE dbo.LichSuDungKhuyenMai SET TrangThai = N'Hoàn lại' WHERE MaDatCho = @MaDatCho AND TrangThai = N'Đã dùng';
+                UPDATE dbo.KhuyenMai
+                SET SoLuong = SoLuong + 1,
+                    SoLuongDaDung = CASE WHEN SoLuongDaDung > 0 THEN SoLuongDaDung - 1 ELSE 0 END,
+                    TrangThai = CASE WHEN NgayKetThuc >= CAST(GETDATE() AS date) THEN 1 ELSE TrangThai END
+                WHERE MaKM = @MaKMRefund;
+            END
+        END
+        COMMIT TRANSACTION;
+
+        FETCH NEXT FROM cur_DonHetHan INTO @MaDatCho;
+    END;
+
+    CLOSE cur_DonHetHan;
+    DEALLOCATE cur_DonHetHan;
+
+    SELECT MaChuyenBay, MaGhe, MaDatCho FROM @ReleasedSeats;
+END;
+GO
+
+PRINT N'Migration V3_003 (WS3) hoàn tất thành công!';
+GO
+
+
+-- >>> MERGED FROM V3_004_WS5_Realtime_Support_Chat.sql
+-- ====================================================================================================
+-- MIGRATION V3_004 (WS5): HỆ THỐNG CHAT HỖ TRỢ TRỰC TUYẾN REALTIME (MỖI KHÁCH ĐÚNG 1 PHÒNG UNIQUE)
+-- Idempotent: Có thể chạy lặp lại nhiều lần không lỗi
+-- ====================================================================================================
+SET NOCOUNT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+USE QL_DatVeMayBay;
+GO
+
+-- 1. BẢNG PhongChat (UNIQUE(MaKH) ĐẢM BẢO MỖI KHÁCH ĐÚNG 1 HỘP CHAT RIÊNG)
+IF OBJECT_ID('dbo.PhongChat', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.PhongChat
+    (
+        MaPhong          int IDENTITY(1,1) NOT NULL,
+        MaKH             varchar(10)       NOT NULL,
+        TrangThai        nvarchar(30)      NOT NULL DEFAULT N'Mới'
+                         CHECK (TrangThai IN (N'Mới', N'Đang xử lý', N'Chờ khách', N'Đã giải quyết')),
+        MaNVPhuTrach     varchar(10)       NULL,
+        ChuDe            nvarchar(80)      NULL,
+        MaDatChoLienQuan varchar(15)       NULL,
+        NgayTao          datetime          NOT NULL DEFAULT GETDATE(),
+        TinNhanCuoiLuc   datetime          NULL,
+        TinNhanCuoiNoiDung nvarchar(300)   NULL,
+        SoChuaDocKH      int               NOT NULL DEFAULT 0,
+        SoChuaDocNV      int               NOT NULL DEFAULT 0,
+        DanhGiaSao       int               NULL CHECK (DanhGiaSao BETWEEN 1 AND 5),
+        NhanXet          nvarchar(500)     NULL,
+        PhanHoiDauTienLuc datetime         NULL,
+        CONSTRAINT PK_PhongChat PRIMARY KEY (MaPhong),
+        CONSTRAINT UQ_PhongChat_MaKH UNIQUE (MaKH),
+        CONSTRAINT FK_PhongChat_KH FOREIGN KEY (MaKH) REFERENCES dbo.KhachHang(MaKH),
+        CONSTRAINT FK_PhongChat_NV FOREIGN KEY (MaNVPhuTrach) REFERENCES dbo.NhanVien(MaNV)
+    );
+    CREATE NONCLUSTERED INDEX IX_PhongChat_Staff ON dbo.PhongChat (MaNVPhuTrach, TrangThai, TinNhanCuoiLuc DESC);
+END
+GO
+
+-- 2. BẢNG TinNhanChat
+IF OBJECT_ID('dbo.TinNhanChat', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TinNhanChat
+    (
+        MaTin         bigint IDENTITY(1,1) NOT NULL,
+        MaPhong       int                  NOT NULL,
+        NguoiGuiLoai  varchar(15)          NOT NULL CHECK (NguoiGuiLoai IN ('KH', 'NV', 'HE_THONG')),
+        MaNguoiGui    varchar(20)          NULL,
+        TenNguoiGui   nvarchar(100)        NULL,
+        NoiDung       nvarchar(2000)       NOT NULL,
+        TepDinhKemUrl nvarchar(300)        NULL,
+        LoaiTep       varchar(30)          NULL,
+        NgayGui       datetime             NOT NULL DEFAULT GETDATE(),
+        DaXem         bit                  NOT NULL DEFAULT 0,
+        NgayXem       datetime             NULL,
+        DaThuHoi      bit                  NOT NULL DEFAULT 0,
+        CONSTRAINT PK_TinNhanChat PRIMARY KEY (MaTin),
+        CONSTRAINT FK_TinNhanChat_Phong FOREIGN KEY (MaPhong) REFERENCES dbo.PhongChat(MaPhong) ON DELETE CASCADE
+    );
+    CREATE NONCLUSTERED INDEX IX_TinNhanChat_Phong_Tin ON dbo.TinNhanChat (MaPhong, MaTin DESC);
+END
+GO
+
+-- 3. BẢNG MauTraLoiNhanh (TIN NHẮN MẪU CSKH)
+IF OBJECT_ID('dbo.MauTraLoiNhanh', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.MauTraLoiNhanh
+    (
+        MaMau     int IDENTITY(1,1) NOT NULL,
+        TieuDe    nvarchar(100)     NOT NULL,
+        NoiDung   nvarchar(1000)    NOT NULL,
+        MaVaiTro  int               NULL,
+        TrangThai bit               NOT NULL DEFAULT 1,
+        CONSTRAINT PK_MauTraLoiNhanh PRIMARY KEY (MaMau)
+    );
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM dbo.MauTraLoiNhanh)
+BEGIN
+    INSERT INTO dbo.MauTraLoiNhanh (TieuDe, NoiDung, MaVaiTro, TrangThai) VALUES
+    (N'Lời chào tiêu chuẩn',     N'Xin chào Quý khách! Em là chuyên viên CSKH SkyVN Air. Em đã tiếp nhận yêu cầu của mình và sẽ kiểm tra hỗ trợ ngay ạ.', 4, 1),
+    (N'Hỏi mã PNR & giấy tờ',    N'Để em kiểm tra nhanh hồ sơ đặt chỗ, Quý khách vui lòng cung cấp giúp em Mã đặt chỗ (PNR) hoặc số điện thoại đặt vé ạ.', 4, 1),
+    (N'Chính sách hủy vé 72h',   N'Theo quy định SkyVN Air: Hủy vé trước giờ bay >72 giờ được hoàn theo mức gói giá (mặc định 80%), từ 0–72 giờ hoàn 50%. Trường hợp chuyến bay bị hãng hoãn/hủy được hỗ trợ đổi/hoàn miễn phí 100%.', 4, 1),
+    (N'Hướng dẫn xuất VAT 72h',  N'Quý khách có thể gửi yêu cầu xuất hóa đơn VAT trong vòng 72 giờ kể từ thời điểm thanh toán tại mục Tra cứu PNR → Xuất VAT Cá nhân/Doanh nghiệp.', 4, 1),
+    (N'Kiểm tra minh chứng CK',  N'Em đã nhận được thông tin thanh toán của Quý khách và đã chuyển sang bộ phận Thu ngân kiểm tra đối soát ưu tiên. Kết quả sẽ có thông báo ngay khi hoàn tất ạ!', 4, 1),
+    (N'Kết thúc phiên hỗ trợ',   N'Cảm ơn Quý khách đã liên hệ SkyVN Air! Nếu cần hỗ trợ thêm, Quý khách chỉ cần nhắn lại ngay tại hộp thư này. Kính chúc Quý khách có chuyến bay tốt đẹp!', 4, 1);
+END
+GO
+
+-- 4. STORED PROCEDURE TẠO/LẤY PHÒNG CHAT IDEMPOTENT (CHỐNG TẠO TRÙNG KHI 2 TAB MỞ CÙNG LÚC)
+CREATE OR ALTER PROCEDURE dbo.sp_GetOrCreatePhongChat
+    @MaKH varchar(10),
+    @ChuDe nvarchar(80) = NULL,
+    @MaDatCho varchar(15) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        DECLARE @MaPhong int;
+        DECLARE @IsNew bit = 0;
+
+        SELECT @MaPhong = MaPhong
+        FROM dbo.PhongChat WITH (UPDLOCK, HOLDLOCK)
+        WHERE MaKH = @MaKH;
+
+        IF @MaPhong IS NULL
+        BEGIN
+            INSERT INTO dbo.PhongChat (MaKH, TrangThai, ChuDe, MaDatChoLienQuan, NgayTao, TinNhanCuoiLuc)
+            VALUES (@MaKH, N'Mới', @ChuDe, @MaDatCho, GETDATE(), GETDATE());
+            SET @MaPhong = SCOPE_IDENTITY();
+            SET @IsNew = 1;
+        END
+        ELSE
+        BEGIN
+            UPDATE dbo.PhongChat
+            SET ChuDe = COALESCE(NULLIF(@ChuDe, N''), ChuDe),
+                MaDatChoLienQuan = COALESCE(NULLIF(@MaDatCho, ''), MaDatChoLienQuan)
+            WHERE MaPhong = @MaPhong;
+        END
+
+        COMMIT TRANSACTION;
+        SELECT p.*, @IsNew AS IsNewRoom, ISNULL(nv.TenNV, N'') AS TenNVPhuTrach
+        FROM dbo.PhongChat p
+        LEFT JOIN dbo.NhanVien nv ON p.MaNVPhuTrach = nv.MaNV
+        WHERE p.MaPhong = @MaPhong;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        -- Trường hợp race cực hiếm vẫn trả về phòng duy nhất
+        SELECT p.*, CAST(0 AS bit) AS IsNewRoom, ISNULL(nv.TenNV, N'') AS TenNVPhuTrach
+        FROM dbo.PhongChat p
+        LEFT JOIN dbo.NhanVien nv ON p.MaNVPhuTrach = nv.MaNV
+        WHERE p.MaKH = @MaKH;
+    END CATCH
+END;
+GO
+
+PRINT N'Migration V3_004 (WS5) hoàn tất thành công!';
+GO
+
+
+-- >>> MERGED FROM V3_005_WS4_Staff_Workflows.sql
+-- ====================================================================================================
+-- MIGRATION V3_005 (WS4): QUY TRÌNH NGHIỆP VỤ NHÂN VIÊN (HỦY/ĐỔI, HOÀN TIỀN, DUYỆT CK, SỬA VÉ, BÁN QUẦY, KẾT CA, VAT, SÂN BAY)
+-- Idempotent: Có thể chạy lặp lại nhiều lần không lỗi
+-- ====================================================================================================
+SET NOCOUNT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+USE QL_DatVeMayBay;
+GO
+
+-- 1. MỞ RỘNG YeuCauHuyDoiVe (ĐỦ LUỒNG TIẾP NHẬN → THẨM ĐỊNH → DUYỆT → CHI HOÀN → HOÀN TẤT)
+IF COL_LENGTH('YeuCauHuyDoiVe', 'TaiKhoanNhanHoan') IS NULL  ALTER TABLE dbo.YeuCauHuyDoiVe ADD TaiKhoanNhanHoan nvarchar(200) NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'DoSuCoChuyenBay') IS NULL   ALTER TABLE dbo.YeuCauHuyDoiVe ADD DoSuCoChuyenBay bit NOT NULL CONSTRAINT DF_YC_SuCo DEFAULT 0;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'MaNVTiepNhan') IS NULL      ALTER TABLE dbo.YeuCauHuyDoiVe ADD MaNVTiepNhan varchar(10) NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'NgayTiepNhan') IS NULL      ALTER TABLE dbo.YeuCauHuyDoiVe ADD NgayTiepNhan datetime NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'MaNVDuyet') IS NULL         ALTER TABLE dbo.YeuCauHuyDoiVe ADD MaNVDuyet varchar(10) NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'NgayDuyet') IS NULL         ALTER TABLE dbo.YeuCauHuyDoiVe ADD NgayDuyet datetime NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'CoNgoaiLePhi') IS NULL      ALTER TABLE dbo.YeuCauHuyDoiVe ADD CoNgoaiLePhi bit NOT NULL CONSTRAINT DF_YC_NgoaiLe DEFAULT 0;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'LyDoNgoaiLe') IS NULL       ALTER TABLE dbo.YeuCauHuyDoiVe ADD LyDoNgoaiLe nvarchar(300) NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'LyDoTuChoi') IS NULL        ALTER TABLE dbo.YeuCauHuyDoiVe ADD LyDoTuChoi nvarchar(300) NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'MaGiaoDichThuThem') IS NULL ALTER TABLE dbo.YeuCauHuyDoiVe ADD MaGiaoDichThuThem varchar(100) NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'MaHangGheMoi') IS NULL      ALTER TABLE dbo.YeuCauHuyDoiVe ADD MaHangGheMoi varchar(10) NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'DanhGiaSao') IS NULL        ALTER TABLE dbo.YeuCauHuyDoiVe ADD DanhGiaSao int NULL;
+IF COL_LENGTH('YeuCauHuyDoiVe', 'NhanXetKhach') IS NULL      ALTER TABLE dbo.YeuCauHuyDoiVe ADD NhanXetKhach nvarchar(300) NULL;
+GO
+
+-- Mở rộng CHECK constraint TrangThai cho YeuCauHuyDoiVe
+DECLARE @ycChk nvarchar(128);
+SELECT @ycChk = cc.name
+FROM sys.check_constraints cc
+JOIN sys.columns col ON cc.parent_object_id = col.object_id AND cc.parent_column_id = col.column_id
+WHERE cc.parent_object_id = OBJECT_ID('dbo.YeuCauHuyDoiVe') AND col.name = 'TrangThai';
+IF @ycChk IS NOT NULL EXEC('ALTER TABLE dbo.YeuCauHuyDoiVe DROP CONSTRAINT [' + @ycChk + ']');
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CHK_YeuCauHuyDoiVe_TrangThai_V3')
+BEGIN
+    ALTER TABLE dbo.YeuCauHuyDoiVe ADD CONSTRAINT CHK_YeuCauHuyDoiVe_TrangThai_V3
+    CHECK (TrangThai IN (
+        N'Chờ tiếp nhận', N'Đã tiếp nhận', N'Đang thẩm định', N'Chờ khách bổ sung',
+        N'Chờ duyệt', N'Đang chờ duyệt', N'Đã chấp thuận', N'Chờ chi hoàn',
+        N'Chờ thanh toán thêm', N'Đã hoàn tất', N'Bị từ chối', N'Khách đã hủy yêu cầu'
+    ));
+END
+GO
+
+-- 2. BẢNG HoanTien (THU NGÂN CHI HOÀN TIỀN)
+IF OBJECT_ID('dbo.HoanTien', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.HoanTien
+    (
+        MaHoanTien     int IDENTITY(1,1) NOT NULL,
+        MaYeuCau       int               NOT NULL,
+        MaDatCho       varchar(15)       NOT NULL,
+        MaVe           varchar(25)       NOT NULL,
+        SoTienHoan     money             NOT NULL CHECK (SoTienHoan >= 0),
+        PhuongThucHoan nvarchar(60)      NOT NULL DEFAULT N'Chuyển khoản ngân hàng',
+        TaiKhoanNhan   nvarchar(200)     NULL,
+        TrangThai      nvarchar(30)      NOT NULL DEFAULT N'Chờ chi'
+                       CHECK (TrangThai IN (N'Chờ chi', N'Đã chi', N'Thất bại')),
+        MaNVChi        varchar(10)       NULL,
+        MaGiaoDichChi  varchar(100)      NULL,
+        NgayTao        datetime          NOT NULL DEFAULT GETDATE(),
+        NgayChi        datetime          NULL,
+        GhiChu         nvarchar(300)     NULL,
+        CONSTRAINT PK_HoanTien PRIMARY KEY (MaHoanTien),
+        CONSTRAINT FK_HoanTien_YC FOREIGN KEY (MaYeuCau) REFERENCES dbo.YeuCauHuyDoiVe(MaYeuCau),
+        CONSTRAINT FK_HoanTien_NV FOREIGN KEY (MaNVChi)  REFERENCES dbo.NhanVien(MaNV)
+    );
+    CREATE NONCLUSTERED INDEX IX_HoanTien_Status ON dbo.HoanTien (TrangThai, NgayTao DESC);
+END
+GO
+
+-- 3. BẢNG YeuCauSuaThongTin (SỬA THÔNG TIN VÉ / HÀNH KHÁCH / LIÊN HỆ — SO SÁNH TRƯỚC/SAU)
+IF OBJECT_ID('dbo.YeuCauSuaThongTin', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.YeuCauSuaThongTin
+    (
+        MaYeuCauSua     int IDENTITY(1,1) NOT NULL,
+        MaVe            varchar(25)       NULL,
+        MaDatCho        varchar(15)       NOT NULL,
+        MaKH            varchar(10)       NOT NULL,
+        LoaiSua         nvarchar(40)      NOT NULL
+                        CHECK (LoaiSua IN (N'Sửa họ tên', N'Sửa số giấy tờ', N'Sửa ngày sinh', N'Sửa liên hệ đơn')),
+        GiaTriCu        nvarchar(200)     NOT NULL,
+        GiaTriMoi       nvarchar(200)     NOT NULL,
+        AnhMinhChungUrl nvarchar(300)     NULL,
+        LyDo            nvarchar(300)     NOT NULL,
+        TrangThai       nvarchar(30)      NOT NULL DEFAULT N'Chờ tiếp nhận'
+                        CHECK (TrangThai IN (N'Chờ tiếp nhận', N'Đã tiếp nhận', N'Đã duyệt & cập nhật', N'Bị từ chối')),
+        MaNVXuLy        varchar(10)       NULL,
+        NgayYeuCau      datetime          NOT NULL DEFAULT GETDATE(),
+        NgayXuLy        datetime          NULL,
+        GhiChuXuLy      nvarchar(300)     NULL,
+        CONSTRAINT PK_YeuCauSuaThongTin PRIMARY KEY (MaYeuCauSua),
+        CONSTRAINT FK_YCSTT_PDC FOREIGN KEY (MaDatCho) REFERENCES dbo.PhieuDatCho(MaDatCho),
+        CONSTRAINT FK_YCSTT_NV  FOREIGN KEY (MaNVXuLy) REFERENCES dbo.NhanVien(MaNV)
+    );
+    CREATE NONCLUSTERED INDEX IX_YCSTT_Status ON dbo.YeuCauSuaThongTin (TrangThai, NgayYeuCau DESC);
+END
+GO
+
+-- 4. MỞ RỘNG PhieuDatCho (KÊNH ĐẶT ONLINE / QUẦY & NHÂN VIÊN BÁN VÉ TẠO ĐƠN)
+IF COL_LENGTH('PhieuDatCho', 'KenhDat') IS NULL     ALTER TABLE dbo.PhieuDatCho ADD KenhDat nvarchar(20) NOT NULL CONSTRAINT DF_PDC_KenhDat DEFAULT N'ONLINE';
+IF COL_LENGTH('PhieuDatCho', 'MaNV_TaoDon') IS NULL ALTER TABLE dbo.PhieuDatCho ADD MaNV_TaoDon varchar(10) NULL;
+GO
+
+-- 5. BẢNG KetCaThuNgan (MỞ CA / KẾT CA / ĐỐI SOÁT THU NGÂN)
+IF OBJECT_ID('dbo.KetCaThuNgan', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.KetCaThuNgan
+    (
+        MaKetCa            int IDENTITY(1,1) NOT NULL,
+        MaNV               varchar(10)       NOT NULL,
+        GioMoCa            datetime          NOT NULL DEFAULT GETDATE(),
+        GioDongCa          datetime          NULL,
+        TienMatDauCa       money             NOT NULL DEFAULT 0,
+        TienMatThuTrongCa  money             NOT NULL DEFAULT 0,
+        ChuyenKhoanTrongCa money             NOT NULL DEFAULT 0,
+        ViDienTuTrongCa    money             NOT NULL DEFAULT 0,
+        TienChiHoanTrongCa money             NOT NULL DEFAULT 0,
+        TienMatNopVe       money             NULL,
+        ChenhLech          money             NULL,
+        TrangThai          nvarchar(30)      NOT NULL DEFAULT N'Đang mở ca'
+                           CHECK (TrangThai IN (N'Đang mở ca', N'Chờ xác nhận', N'Đã xác nhận')),
+        GhiChu             nvarchar(400)     NULL,
+        NguoiXacNhan       varchar(10)       NULL,
+        NgayXacNhan        datetime          NULL,
+        CONSTRAINT PK_KetCaThuNgan PRIMARY KEY (MaKetCa),
+        CONSTRAINT FK_KetCa_NV  FOREIGN KEY (MaNV) REFERENCES dbo.NhanVien(MaNV),
+        CONSTRAINT FK_KetCa_XacNhan FOREIGN KEY (NguoiXacNhan) REFERENCES dbo.NhanVien(MaNV)
+    );
+END
+GO
+
+-- 6. MỞ RỘNG GiaoDichThanhToan (KHÓA TẠM CHỐNG 2 THU NGÂN DUYỆT TRÙNG)
+IF COL_LENGTH('GiaoDichThanhToan', 'MaNV_DangXuLy') IS NULL ALTER TABLE dbo.GiaoDichThanhToan ADD MaNV_DangXuLy varchar(10) NULL;
+IF COL_LENGTH('GiaoDichThanhToan', 'KhoaXuLyLuc') IS NULL   ALTER TABLE dbo.GiaoDichThanhToan ADD KhoaXuLyLuc datetime NULL;
+GO
+
+-- 7. MỞ RỘNG HoaDon (SỐ HÓA ĐƠN VAT LIÊN TỤC, TRẠNG THÁI VAT, NGƯỜI XUẤT VAT)
+IF COL_LENGTH('HoaDon', 'SoHoaDonVAT') IS NULL  ALTER TABLE dbo.HoaDon ADD SoHoaDonVAT varchar(30) NULL;
+IF COL_LENGTH('HoaDon', 'TrangThaiVAT') IS NULL ALTER TABLE dbo.HoaDon ADD TrangThaiVAT nvarchar(30) NOT NULL CONSTRAINT DF_HD_TTVAT DEFAULT N'Chưa yêu cầu';
+IF COL_LENGTH('HoaDon', 'MaNV_XuatVAT') IS NULL ALTER TABLE dbo.HoaDon ADD MaNV_XuatVAT varchar(10) NULL;
+GO
+
+-- Filtered unique index chống trùng số hóa đơn VAT
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_HoaDon_SoHoaDonVAT' AND object_id = OBJECT_ID('dbo.HoaDon'))
+BEGIN
+    CREATE UNIQUE NONCLUSTERED INDEX UX_HoaDon_SoHoaDonVAT
+    ON dbo.HoaDon (SoHoaDonVAT)
+    WHERE SoHoaDonVAT IS NOT NULL;
+END
+GO
+
+-- 8. MỞ RỘNG VeMayBay (CHECK-IN QUẦY SÂN BAY, HÀNH LÝ KÝ GỬI, PHÍ QUÁ CƯỚC, NV CHECK-IN)
+IF COL_LENGTH('VeMayBay', 'HanhLyKyGuiThucTeKg') IS NULL ALTER TABLE dbo.VeMayBay ADD HanhLyKyGuiThucTeKg decimal(5,2) NULL;
+IF COL_LENGTH('VeMayBay', 'PhiQuaCuoc') IS NULL          ALTER TABLE dbo.VeMayBay ADD PhiQuaCuoc money NOT NULL CONSTRAINT DF_Ve_PhiQC DEFAULT 0;
+IF COL_LENGTH('VeMayBay', 'MaNV_CheckIn') IS NULL        ALTER TABLE dbo.VeMayBay ADD MaNV_CheckIn varchar(10) NULL;
+IF COL_LENGTH('VeMayBay', 'NgayCheckIn') IS NULL         ALTER TABLE dbo.VeMayBay ADD NgayCheckIn datetime NULL;
+IF COL_LENGTH('VeMayBay', 'KenhCheckIn') IS NULL         ALTER TABLE dbo.VeMayBay ADD KenhCheckIn nvarchar(20) NULL;
+GO
+
+PRINT N'Migration V3_005 (WS4) hoàn tất thành công!';
+GO
+
+
+-- >>> MERGED FROM V3_006_WS6_Customer_Experience.sql
+-- ====================================================================================================
+-- MIGRATION V3_006 (WS6): TRẢI NGHIỆM KHÁCH HÀNG (HÀNH KHÁCH LƯU SẴN, CẢNH BÁO GIÁ, PHẢN HỒI ĐÁNH GIÁ)
+-- Idempotent: Có thể chạy lặp lại nhiều lần không lỗi
+-- ====================================================================================================
+SET NOCOUNT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+USE QL_DatVeMayBay;
+GO
+
+-- 1. BẢNG HanhKhachLuuSan (HÀNH KHÁCH THƯỜNG ĐI CỦA TÀI KHOẢN)
+IF OBJECT_ID('dbo.HanhKhachLuuSan', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.HanhKhachLuuSan
+    (
+        MaHKLuu        int IDENTITY(1,1) NOT NULL,
+        MaKH           varchar(10)       NOT NULL,
+        GioiTinh       nvarchar(10)      NOT NULL DEFAULT N'Nam',
+        TenHanhKhach   nvarchar(60)      NOT NULL,
+        LoaiHanhKhach  nvarchar(20)      NOT NULL DEFAULT N'Người lớn',
+        NgaySinh       date              NOT NULL,
+        LoaiGiayTo     nvarchar(30)      NOT NULL DEFAULT N'CCCD',
+        SoGiayTo       varchar(30)       NOT NULL,
+        HanHoChieu     date              NULL,
+        QuocTich       nvarchar(50)      NOT NULL DEFAULT N'Việt Nam',
+        NgayTao        datetime          NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT PK_HanhKhachLuuSan PRIMARY KEY (MaHKLuu),
+        CONSTRAINT FK_HKLS_KH FOREIGN KEY (MaKH) REFERENCES dbo.KhachHang(MaKH) ON DELETE CASCADE
+    );
+    CREATE NONCLUSTERED INDEX IX_HKLS_KH ON dbo.HanhKhachLuuSan (MaKH);
+END
+GO
+
+-- 2. BẢNG TheoDoiGia (CẢNH BÁO GIÁ TUYẾN - NGÀY)
+IF OBJECT_ID('dbo.TheoDoiGia', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TheoDoiGia
+    (
+        MaTheoDoi    int IDENTITY(1,1) NOT NULL,
+        MaKH         varchar(10)       NOT NULL,
+        MaSanBayDi   varchar(10)       NOT NULL,
+        MaSanBayDen  varchar(10)       NOT NULL,
+        NgayBay      date              NOT NULL,
+        GiaMucTieu   money             NOT NULL,
+        GiaGanNhat   money             NULL,
+        DaThongBao   bit               NOT NULL DEFAULT 0,
+        NgayTao      datetime          NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT PK_TheoDoiGia PRIMARY KEY (MaTheoDoi),
+        CONSTRAINT FK_TDG_KH FOREIGN KEY (MaKH) REFERENCES dbo.KhachHang(MaKH) ON DELETE CASCADE
+    );
+END
+GO
+
+-- 3. MỞ RỘNG DanhGiaChuyenBay (CHỐNG ĐÁNH GIÁ TRÙNG MỖI VÉ + PHẢN HỒI/ẨN TỪ ADMIN)
+IF COL_LENGTH('DanhGiaChuyenBay', 'MaVe') IS NULL          ALTER TABLE dbo.DanhGiaChuyenBay ADD MaVe varchar(25) NULL;
+IF COL_LENGTH('DanhGiaChuyenBay', 'PhanHoiAdmin') IS NULL  ALTER TABLE dbo.DanhGiaChuyenBay ADD PhanHoiAdmin nvarchar(500) NULL;
+IF COL_LENGTH('DanhGiaChuyenBay', 'MaNVPhanHoi') IS NULL   ALTER TABLE dbo.DanhGiaChuyenBay ADD MaNVPhanHoi varchar(10) NULL;
+IF COL_LENGTH('DanhGiaChuyenBay', 'TrangThaiHienThi') IS NULL ALTER TABLE dbo.DanhGiaChuyenBay ADD TrangThaiHienThi bit NOT NULL CONSTRAINT DF_DG_HienThi DEFAULT 1;
+GO
+
+-- 4. BẢNG NhacNhoChuyenBayDaGui (TRÁNH GỬI TRÙNG NHẮC LỊCH 24H / 3H)
+IF OBJECT_ID('dbo.NhacNhoChuyenBayDaGui', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.NhacNhoChuyenBayDaGui
+    (
+        MaVe        varchar(25) NOT NULL,
+        LoaiNhac    varchar(20) NOT NULL, -- '24H' | '3H'
+        NgayGui     datetime    NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT PK_NhacNhoDaGui PRIMARY KEY (MaVe, LoaiNhac)
+    );
+END
+GO
+
+PRINT N'Migration V3_006 (WS6) hoàn tất thành công!';
+GO
+
+
+-- >>> MERGED FROM V3_007_Seed_V3_RichDemoData.sql
+-- ====================================================================================================
+-- MIGRATION V3_007 (WS8): NẠP DỮ LIỆU MẪU V3 ĐẦY ĐỦ 6 VAI TRÒ, 55 KHÁCH, CHAT, 30+ YÊU CẦU, 10 SỰ CỐ, TIMELINE, AUDIT
+-- Idempotent: Có thể chạy lặp lại nhiều lần không lỗi và không nhân đôi dữ liệu
+-- ====================================================================================================
+SET NOCOUNT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+USE QL_DatVeMayBay;
+GO
+
+DECLARE @SeedPwd varchar(255) = 'PBKDF2$100000$U2t5Vk5BaXJTZWVkU2FsdA==$BjWNFuGa3Nz4jy9WtKiIWKuIp8nqlHvOCWe4VVo9TqY=';
+
+-- 1. BỔ SUNG NHÂN SỰ CHO ĐỦ 6 VAI TRÒ (MỖI VAI TRÒ >= 2 NGƯỜI, CÓ TRƯỞNG NHÓM & CA LÀM VIỆC)
+IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNV = 'NV011')
+    INSERT INTO dbo.NhanVien (MaNV, TenNV, SDT, Email, ChucVu, Luong, TaiKhoan, MatKhau, RoleID, LaTruongNhom, CaLamViec, TrangThai)
+    VALUES ('NV011', N'Nguyễn Hữu Vận Hành', '0901000011', 'vanhanh@airline.vn',   N'Trưởng phòng Điều hành Bay', 21000000, 'vanhanh',   @SeedPwd, 5, 1, N'Ca hành chính', 1);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNV = 'NV012')
+    INSERT INTO dbo.NhanVien (MaNV, TenNV, SDT, Email, ChucVu, Luong, TaiKhoan, MatKhau, RoleID, LaTruongNhom, CaLamViec, TrangThai)
+    VALUES ('NV012', N'Trần Quốc Điều Độ',   '0901000012', 'vanhanh02@airline.vn', N'Chuyên viên Điều hành Bay',  17000000, 'vanhanh02', @SeedPwd, 5, 0, N'Ca chiều', 1);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNV = 'NV013')
+    INSERT INTO dbo.NhanVien (MaNV, TenNV, SDT, Email, ChucVu, Luong, TaiKhoan, MatKhau, RoleID, LaTruongNhom, CaLamViec, TrangThai)
+    VALUES ('NV013', N'Lê Thị Sân Bay',      '0901000013', 'sanbay@airline.vn',    N'Trưởng ca Thủ tục Sân bay',  14500000, 'sanbay',    @SeedPwd, 6, 1, N'Ca sáng', 1);
+
+IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNV = 'NV014')
+    INSERT INTO dbo.NhanVien (MaNV, TenNV, SDT, Email, ChucVu, Luong, TaiKhoan, MatKhau, RoleID, LaTruongNhom, CaLamViec, TrangThai)
+    VALUES ('NV014', N'Phạm Minh Cổng Bay',  '0901000014', 'sanbay02@airline.vn',  N'Nhân viên Thủ tục Sân bay',  11500000, 'sanbay02',  @SeedPwd, 6, 0, N'Ca chiều', 1);
+
+UPDATE dbo.NhanVien SET CaLamViec = ISNULL(CaLamViec, CASE WHEN RoleID IN (1,5) THEN N'Ca hành chính' WHEN RIGHT(MaNV,1) IN ('1','2','3','4') THEN N'Ca sáng' ELSE N'Ca chiều' END);
+GO
+
+-- 2. MỞ RỘNG KHÁCH HÀNG LÊN 55 HỒ SƠ ĐỦ HẠNG THÀNH VIÊN SKYMILES (Thường / Bạc / Vàng / Bạch kim)
+DECLARE @SeedPwd2 varchar(255) = 'PBKDF2$100000$U2t5Vk5BaXJTZWVkU2FsdA==$BjWNFuGa3Nz4jy9WtKiIWKuIp8nqlHvOCWe4VVo9TqY=';
+DECLARE @names TABLE (Idx int, HoTen nvarchar(60), GT nvarchar(10), Tinh nvarchar(60), Hang nvarchar(20), Diem int);
+INSERT INTO @names VALUES
+(36, N'Nguyễn Minh Khang',   N'Nam', N'TP. Hồ Chí Minh', N'Vàng',      9500),
+(37, N'Trần Thảo Vy',        N'Nữ',  N'Hà Nội',          N'Bạc',       3200),
+(38, N'Lê Gia Bảo',          N'Nam', N'Đà Nẵng',         N'Bạch kim', 24500),
+(39, N'Phạm Ngọc Hân',       N'Nữ',  N'Cần Thơ',         N'Thường',     650),
+(40, N'Hoàng Anh Tuấn',      N'Nam', N'Hải Phòng',       N'Vàng',     11200),
+(41, N'Vũ Khánh Linh',       N'Nữ',  N'Nha Trang',       N'Bạc',       4100),
+(42, N'Đặng Quốc Huy',       N'Nam', N'Đà Lạt',          N'Thường',     900),
+(43, N'Bùi Phương Nhi',      N'Nữ',  N'Huế',             N'Bạc',       2800),
+(44, N'Đỗ Thành Đạt',        N'Nam', N'Quy Nhơn',        N'Vàng',      8700),
+(45, N'Ngô Bảo Trân',        N'Nữ',  N'Phú Quốc',        N'Thường',     400),
+(46, N'Dương Nhật Minh',     N'Nam', N'Vinh',            N'Bạc',       5200),
+(47, N'Lý Thanh Thảo',       N'Nữ',  N'TP. Hồ Chí Minh', N'Bạch kim', 22100),
+(48, N'Trịnh Xuân Phúc',     N'Nam', N'Hà Nội',          N'Vàng',     13400),
+(49, N'Mai Quỳnh Anh',       N'Nữ',  N'Đà Nẵng',         N'Thường',    1200),
+(50, N'Huỳnh Tấn Phát',      N'Nam', N'Buôn Ma Thuột',   N'Bạc',       3600),
+(51, N'Phan Mỹ Duyên',       N'Nữ',  N'Thanh Hóa',       N'Thường',     500),
+(52, N'Tô Hoàng Long',       N'Nam', N'TP. Hồ Chí Minh', N'Vàng',      8900),
+(53, N'Cao Ngọc Bích',       N'Nữ',  N'Hà Nội',          N'Bạc',       4800),
+(54, N'Lương Đức Anh',       N'Nam', N'Đà Nẵng',         N'Thường',     750),
+(55, N'Võ Thị Kim Ngân',     N'Nữ',  N'Cần Thơ',         N'Bạch kim', 26800);
+
+INSERT INTO dbo.KhachHang (MaKH, TenKH, GioiTinh, NgaySinh, SDT, Email, MatKhau, DiaChi, LoaiKhachHang, CCCD, QuocTich, HangThanhVien, TongDiem, TrangThaiKhoa)
+SELECT 'KH' + RIGHT('00000' + CAST(n.Idx AS varchar), 5),
+       n.HoTen, n.GT, DATEADD(YEAR, -(22 + (n.Idx % 20)), '2026-01-01'),
+       '0911000' + RIGHT('000' + CAST(n.Idx AS varchar), 3),
+       'thanhvien' + CAST(n.Idx AS varchar) + '@skyvn.vn',
+       @SeedPwd2, N'Trung tâm ' + n.Tinh, N'Việt Nam',
+       '07920100' + RIGHT('0000' + CAST(n.Idx AS varchar), 4),
+       N'Việt Nam', n.Hang, n.Diem, 0
+FROM @names n
+WHERE NOT EXISTS (SELECT 1 FROM dbo.KhachHang kh WHERE kh.MaKH = 'KH' + RIGHT('00000' + CAST(n.Idx AS varchar), 5));
+
+-- Nâng hạng & điểm mẫu cho các tài khoản demo chính (duyenan, dangkhoa, ngocnhu)
+UPDATE dbo.KhachHang SET HangThanhVien = N'Vàng', TongDiem = 9600 WHERE MaKH = 'KH00001' AND TongDiem = 0;
+UPDATE dbo.KhachHang SET HangThanhVien = N'Bạc', TongDiem = 3500 WHERE MaKH = 'KH00002' AND TongDiem = 0;
+UPDATE dbo.KhachHang SET HangThanhVien = N'Bạch kim', TongDiem = 21500 WHERE MaKH = 'KH00003' AND TongDiem = 0;
+GO
+
+-- 3. NẠP ĐIỂM THƯỞNG SKYMILES & HÀNH KHÁCH LƯU SẴN MẪU
+IF NOT EXISTS (SELECT 1 FROM dbo.DiemThuong)
+BEGIN
+    INSERT INTO dbo.DiemThuong (MaKH, MaDatCho, Diem, Loai, LyDo, NgayTao, HanDung) VALUES
+    ('KH00001', 'PNR00001', 4500, N'Tích', N'Tích điểm chặng bay SGN-HAN (VN120)', DATEADD(DAY, -40, GETDATE()), DATEADD(MONTH, 11, CAST(GETDATE() AS date))),
+    ('KH00001', 'PNR00036', 5100, N'Tích', N'Tích điểm chuyến bay khứ hồi nội địa', DATEADD(DAY, -15, GETDATE()), DATEADD(MONTH, 12, CAST(GETDATE() AS date))),
+    ('KH00002', 'PNR00002', 3500, N'Tích', N'Tích điểm chặng SGN-DAD (VJ201)', DATEADD(DAY, -20, GETDATE()), DATEADD(MONTH, 12, CAST(GETDATE() AS date))),
+    ('KH00003', 'PNR00003', 12000, N'Tích', N'Tích điểm Thương gia SGN-VCS & SGN-HAN', DATEADD(DAY, -10, GETDATE()), DATEADD(MONTH, 12, CAST(GETDATE() AS date))),
+    ('KH00003', NULL,       9500, N'Tích', N'Thưởng duy trì hội viên Bạch Kim 2026', DATEADD(DAY, -5, GETDATE()), DATEADD(MONTH, 12, CAST(GETDATE() AS date)));
+END
+
+IF NOT EXISTS (SELECT 1 FROM dbo.HanhKhachLuuSan)
+BEGIN
+    INSERT INTO dbo.HanhKhachLuuSan (MaKH, GioiTinh, TenHanhKhach, LoaiHanhKhach, NgaySinh, LoaiGiayTo, SoGiayTo, QuocTich) VALUES
+    ('KH00001', N'Nam', N'LE DUYEN AN',     N'Người lớn', '2004-05-15', N'CCCD', '079204000111', N'Việt Nam'),
+    ('KH00001', N'Nữ',  N'LE THI MINH THU', N'Người lớn', '2006-03-20', N'CCCD', '079306000999', N'Việt Nam'),
+    ('KH00003', N'Nữ',  N'LAM NGOC NHU',    N'Người lớn', '2004-11-10', N'CCCD', '079304000333', N'Việt Nam');
+END
+GO
+
+-- 4. NẠP >= 30 YÊU CẦU HỦY/ĐỔI VÉ ĐỦ CÁC TRẠNG THÁI + HOÀN TIỀN + PHÂN CÔNG + TIMELINE
+IF (SELECT COUNT(*) FROM dbo.YeuCauHuyDoiVe) < 30
+BEGIN
+    DECLARE @ycCount int = (SELECT COUNT(*) FROM dbo.YeuCauHuyDoiVe);
+    DECLARE @veCursor varchar(25), @giaVe money, @pnrV varchar(15), @khV varchar(10);
+    DECLARE @idx int = 1;
+
+    DECLARE cur_Ve CURSOR LOCAL FAST_FORWARD FOR
+        SELECT TOP 32 v.MaVe, v.GiaVe, v.MaDatCho, pdc.MaKH
+        FROM dbo.VeMayBay v
+        JOIN dbo.PhieuDatCho pdc ON v.MaDatCho = pdc.MaDatCho
+        WHERE v.TrangThai IN (N'Đã xuất vé', N'Đã hủy')
+          AND NOT EXISTS (SELECT 1 FROM dbo.YeuCauHuyDoiVe yc WHERE yc.MaVe = v.MaVe)
+        ORDER BY v.MaVe DESC;
+
+    OPEN cur_Ve;
+    FETCH NEXT FROM cur_Ve INTO @veCursor, @giaVe, @pnrV, @khV;
+    WHILE @@FETCH_STATUS = 0 AND (@ycCount + @idx) <= 32
+    BEGIN
+        DECLARE @st nvarchar(30) = CASE (@idx % 7)
+            WHEN 1 THEN N'Chờ tiếp nhận'
+            WHEN 2 THEN N'Đã tiếp nhận'
+            WHEN 3 THEN N'Đang thẩm định'
+            WHEN 4 THEN N'Chờ duyệt'
+            WHEN 5 THEN N'Chờ chi hoàn'
+            WHEN 6 THEN N'Đã hoàn tất'
+            ELSE N'Bị từ chối'
+        END;
+        DECLARE @loai nvarchar(20) = CASE WHEN @idx % 4 = 0 THEN N'Đổi vé' ELSE N'Hủy vé' END;
+        DECLARE @nvXL varchar(10) = CASE (@idx % 3) WHEN 0 THEN 'NV004' WHEN 1 THEN 'NV007' ELSE 'NV010' END;
+        DECLARE @hoan money = CASE WHEN @loai = N'Hủy vé' THEN ROUND(@giaVe * 0.80, -3) ELSE 0 END;
+        DECLARE @phat money = CASE WHEN @loai = N'Hủy vé' THEN @giaVe - @hoan ELSE 350000 END;
+
+        INSERT INTO dbo.YeuCauHuyDoiVe
+        (MaVe, LoaiYeuCau, NgayYeuCau, LyDo, TaiKhoanNhanHoan, PhanTramHoan, SoTienGoc, PhiPhat, SoTienHoan, TrangThai, MaNVTiepNhan, NgayTiepNhan, MaNVXuLy, MaNVDuyet, NgayDuyet, NgayXuLy, DanhGiaSao, GhiChu)
+        VALUES
+        (@veCursor, @loai, DATEADD(HOUR, -(@idx * 3), GETDATE()),
+         N'Thay đổi kế hoạch công tác đột xuất (Mẫu #' + CAST(@idx AS nvarchar) + N')',
+         N'MB Bank 0911000' + RIGHT('000' + CAST(@idx AS varchar), 3) + N' - ' + @khV,
+         CASE WHEN @loai = N'Hủy vé' THEN 80 ELSE 0 END, @giaVe, @phat, @hoan, @st,
+         CASE WHEN @st <> N'Chờ tiếp nhận' THEN @nvXL ELSE NULL END,
+         CASE WHEN @st <> N'Chờ tiếp nhận' THEN DATEADD(HOUR, -(@idx * 2), GETDATE()) ELSE NULL END,
+         @nvXL,
+         CASE WHEN @st IN (N'Chờ chi hoàn', N'Đã hoàn tất', N'Bị từ chối') THEN 'NV004' ELSE NULL END,
+         CASE WHEN @st IN (N'Chờ chi hoàn', N'Đã hoàn tất', N'Bị từ chối') THEN DATEADD(HOUR, -@idx, GETDATE()) ELSE NULL END,
+         CASE WHEN @st IN (N'Đã hoàn tất', N'Bị từ chối') THEN DATEADD(MINUTE, -30, GETDATE()) ELSE NULL END,
+         CASE WHEN @st = N'Đã hoàn tất' THEN 5 ELSE NULL END,
+         N'Hồ sơ mẫu V3 kiểm thử quy trình 8 bước');
+
+        DECLARE @newYC int = SCOPE_IDENTITY();
+
+        INSERT INTO dbo.LichSuXuLyYeuCau (LoaiDoiTuong, MaDoiTuong, LoaiNguoiThucHien, MaNguoiThucHien, TenNguoiThucHien, HanhDong, TrangThaiMoi, GhiChu, CongKhaiChoKhach)
+        VALUES ('HUY_DOI_VE', CAST(@newYC AS varchar), 'KH', @khV, N'Khách hàng ' + @khV, N'Gửi yêu cầu ' + @loai, N'Chờ tiếp nhận', N'Hồ sơ khởi tạo mẫu', 1);
+
+        -- Tạo phân công (cố tình tạo 2 bản ghi quá hạn SLA để kiểm chứng cảnh báo đỏ)
+        DECLARE @han datetime = CASE WHEN @idx <= 2 AND @st IN (N'Chờ tiếp nhận', N'Đã tiếp nhận') THEN DATEADD(HOUR, -2, GETDATE()) ELSE DATEADD(HOUR, 18, GETDATE()) END;
+        DECLARE @pcSt nvarchar(30) = CASE WHEN @st IN (N'Đã hoàn tất', N'Bị từ chối') THEN N'Hoàn tất' WHEN @han < GETDATE() THEN N'Quá hạn' ELSE N'Đã giao' END;
+
+        INSERT INTO dbo.PhanCongXuLy (LoaiDoiTuong, MaDoiTuong, MaNVPhanCong, MaNVDuocGiao, NgayGiao, HanXuLy, TrangThai, GhiChu)
+        VALUES ('HUY_DOI_VE', CAST(@newYC AS varchar), 'NV004', @nvXL, DATEADD(HOUR, -(@idx * 3), GETDATE()), @han, @pcSt, N'Phân công CSKH theo tải V3');
+
+        -- Tạo lệnh hoàn tiền cho trạng thái Chờ chi hoàn / Đã hoàn tất
+        IF @loai = N'Hủy vé' AND @st IN (N'Chờ chi hoàn', N'Đã hoàn tất')
+        BEGIN
+            INSERT INTO dbo.HoanTien (MaYeuCau, MaDatCho, MaVe, SoTienHoan, PhuongThucHoan, TaiKhoanNhan, TrangThai, MaNVChi, MaGiaoDichChi, NgayChi)
+            VALUES (@newYC, @pnrV, @veCursor, @hoan, N'Chuyển khoản ngân hàng', N'MB Bank 0911000' + RIGHT('000' + CAST(@idx AS varchar), 3),
+                    CASE WHEN @st = N'Đã hoàn tất' THEN N'Đã chi' ELSE N'Chờ chi' END,
+                    CASE WHEN @st = N'Đã hoàn tất' THEN 'NV002' ELSE NULL END,
+                    CASE WHEN @st = N'Đã hoàn tất' THEN 'REF_MB_' + CAST(@newYC AS varchar) ELSE NULL END,
+                    CASE WHEN @st = N'Đã hoàn tất' THEN GETDATE() ELSE NULL END);
+        END
+
+        SET @idx = @idx + 1;
+        FETCH NEXT FROM cur_Ve INTO @veCursor, @giaVe, @pnrV, @khV;
+    END
+    CLOSE cur_Ve;
+    DEALLOCATE cur_Ve;
+END
+GO
+
+-- 5. NẠP >= 10 SỰ CỐ CHUYẾN BAY MẪU (HOÃN / ĐỔI GIỜ / HỦY)
+IF (SELECT COUNT(*) FROM dbo.SuCoChuyenBay) < 10
+BEGIN
+    DECLARE @scIdx int = 1, @scCB varchar(20), @scTime datetime;
+    DECLARE cur_SC CURSOR LOCAL FAST_FORWARD FOR
+        SELECT TOP 10 MaChuyenBay, NgayGioBay
+        FROM dbo.ChuyenBay
+        WHERE NgayGioBay > DATEADD(DAY, 10, GETDATE())
+          AND MaChuyenBay NOT IN (SELECT MaChuyenBay FROM dbo.SuCoChuyenBay)
+        ORDER BY NgayGioBay DESC;
+    OPEN cur_SC;
+    FETCH NEXT FROM cur_SC INTO @scCB, @scTime;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        DECLARE @loaiSC nvarchar(30) = CASE (@scIdx % 3) WHEN 0 THEN N'Đã hủy' WHEN 1 THEN N'Hoãn chuyến' ELSE N'Đổi giờ' END;
+        DECLARE @newTime datetime = CASE WHEN @loaiSC = N'Đã hủy' THEN NULL ELSE DATEADD(MINUTE, 90, @scTime) END;
+        INSERT INTO dbo.SuCoChuyenBay (MaChuyenBay, LoaiSuCo, GioBayCu, GioBayMoi, SoPhutTre, LyDo, MaNVTao, TrangThai)
+        VALUES (@scCB, @loaiSC, @scTime, @newTime, CASE WHEN @loaiSC = N'Đã hủy' THEN 0 ELSE 90 END,
+                CASE (@scIdx % 3) WHEN 0 THEN N'Điều chỉnh kế hoạch khai thác mùa thấp điểm' WHEN 1 THEN N'Ảnh hưởng thời tiết xấu tại sân bay đi' ELSE N'Bảo dưỡng kỹ thuật định kỳ tàu bay' END,
+                'NV011', N'Đã thông báo');
+        SET @scIdx = @scIdx + 1;
+        FETCH NEXT FROM cur_SC INTO @scCB, @scTime;
+    END
+    CLOSE cur_SC;
+    DEALLOCATE cur_SC;
+END
+GO
+
+-- 6. NẠP PHÒNG CHAT MẪU CHO 8 KHÁCH HÀNG (MỖI KHÁCH ĐÚNG 1 PHÒNG UNIQUE)
+DECLARE @chatKHs TABLE (MaKH varchar(10), ChuDe nvarchar(80), NV varchar(10), TT nvarchar(30), Q nvarchar(300), A nvarchar(300), Sao int);
+INSERT INTO @chatKHs VALUES
+('KH00001', N'Hủy / Đổi vé', 'NV004', N'Đang xử lý', N'Chào shop, mình muốn hỏi thủ tục đổi giờ bay PNR00001 ạ?', N'Chào anh Lê Duyên An! Em là Phạm Thị CSKH, em đã kiểm tra PNR00001 và gửi hướng dẫn đổi chuyến miễn phí cho hạng Vàng ngay ạ.', NULL),
+('KH00002', N'Thanh toán',   'NV007', N'Đã giải quyết', N'Mình vừa chuyển khoản VietQR xong, khi nào nhận được vé điện tử?', N'Chào anh Đăng Khoa, Thu ngân đã xác nhận giao dịch và xuất E-Ticket cho anh rồi ạ. Anh kiểm tra ở mục Chuyến bay của tôi nhé!', 5),
+('KH00003', N'Hành lý',      'NV010', N'Chờ khách', N'Chuyến ra Côn Đảo hạng Thương gia được mang tối đa bao nhiêu kg ký gửi?', N'Chào chị Ngọc Như, gói Thương gia miễn phí 32kg ký gửi và 12kg xách tay ạ. Chị cần mua thêm hành lý đặc biệt không ạ?', NULL),
+('KH00004', N'Đặt vé',       'NV004', N'Đã giải quyết', N'Cho mình hỏi em bé 1 tuổi đi cùng bố mẹ có cần mua ghế riêng không?', N'Em bé dưới 2 tuổi ngồi cùng lòng người lớn, giá vé 10% giá cơ bản và miễn thuế phí sân bay ạ.', 5),
+('KH00005', N'Hủy / Đổi vé', 'NV007', N'Mới', N'Mình nhập sai 1 chữ cái trong tên đệm trên vé, có sửa được không?', N'Dạ hoàn toàn được ạ! Quy định cho phép sửa lỗi chính tả tối đa 3 ký tự trước khi Check-in. Chị gửi yêu cầu ở mục Tra cứu PNR nhé.', NULL),
+('KH00006', N'Thanh toán',   'NV010', N'Đã giải quyết', N'Mình cần xuất hóa đơn VAT cho công ty trong hôm nay.', N'Dạ anh cung cấp Tên công ty + Mã số thuế trong vòng 72 giờ kể từ lúc thanh toán, Thu ngân sẽ cấp số hóa đơn VAT ngay ạ.', 4),
+('KH00007', N'Khác',         'NV004', N'Đang xử lý', N'Làm sao đổi điểm SkyMiles sang mã giảm giá vậy ạ?', N'Chào chị Bích Phương, chị vào mục Ưu đãi → chọn số điểm muốn đổi (từ 500 điểm = 50.000đ) để nhận voucher ngay ạ.', NULL),
+('KH00008', N'Đặt vé',       'NV007', N'Đã giải quyết', N'Can I use my passport for domestic flights in Vietnam?', N'Yes Mr. John Smith! A valid passport is accepted for all domestic and international SkyVN Air flights.', 5);
+
+DECLARE @cKH varchar(10), @cCD nvarchar(80), @cNV varchar(10), @cTT nvarchar(30), @cQ nvarchar(300), @cA nvarchar(300), @cSao int;
+DECLARE cur_Chat CURSOR LOCAL FAST_FORWARD FOR SELECT * FROM @chatKHs;
+OPEN cur_Chat;
+FETCH NEXT FROM cur_Chat INTO @cKH, @cCD, @cNV, @cTT, @cQ, @cA, @cSao;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM dbo.PhongChat WHERE MaKH = @cKH)
+    BEGIN
+        INSERT INTO dbo.PhongChat (MaKH, TrangThai, MaNVPhuTrach, ChuDe, NgayTao, TinNhanCuoiLuc, TinNhanCuoiNoiDung, DanhGiaSao, PhanHoiDauTienLuc)
+        VALUES (@cKH, @cTT, @cNV, @cCD, DATEADD(HOUR, -6, GETDATE()), DATEADD(HOUR, -2, GETDATE()), @cA, @cSao, DATEADD(HOUR, -5, GETDATE()));
+        DECLARE @pId int = SCOPE_IDENTITY();
+        DECLARE @tenKH nvarchar(60) = (SELECT TenKH FROM dbo.KhachHang WHERE MaKH = @cKH);
+        DECLARE @tenNV nvarchar(60) = (SELECT TenNV FROM dbo.NhanVien WHERE MaNV = @cNV);
+        INSERT INTO dbo.TinNhanChat (MaPhong, NguoiGuiLoai, MaNguoiGui, TenNguoiGui, NoiDung, NgayGui, DaXem) VALUES
+        (@pId, 'KH', @cKH, @tenKH, @cQ, DATEADD(HOUR, -6, GETDATE()), 1),
+        (@pId, 'NV', @cNV, @tenNV, @cA, DATEADD(HOUR, -5, GETDATE()), 1);
+    END
+    FETCH NEXT FROM cur_Chat INTO @cKH, @cCD, @cNV, @cTT, @cQ, @cA, @cSao;
+END
+CLOSE cur_Chat;
+DEALLOCATE cur_Chat;
+GO
+
+-- 7. NẠP THÔNG BÁO MẪU & NHẬT KÝ HỆ THỐNG MẪU
+IF NOT EXISTS (SELECT 1 FROM dbo.ThongBao)
+BEGIN
+    INSERT INTO dbo.ThongBao (LoaiNguoiNhan, MaNguoiNhan, LoaiThongBao, TieuDe, NoiDung, DuongDan, MucDo, DaDoc) VALUES
+    ('KH', 'KH00001', 'SKYMILES', N'Chúc mừng bạn đạt hạng Hội viên Vàng SkyMiles!', N'Tài khoản Lê Duyên An hiện có 9.600 điểm SkyMiles và được dùng mã ưu đãi GOLDVIP giảm 15%.', '/UuDai', N'Thông tin', 0),
+    ('NV', 'NV004',   'PHAN_CONG_HUY_DOI_VE', N'Bạn có yêu cầu hủy/đổi vé mới cần thẩm định', N'Vui lòng kiểm tra hàng đợi Việc của tôi để xử lý đúng hạn SLA 24h.', '/Admin/ViecCuaToi', N'Cảnh báo', 0),
+    ('NV', 'NV002',   'PHAN_CONG_HOAN_TIEN',  N'Có lệnh chi hoàn tiền chờ xử lý', N'Các yêu cầu hủy vé đã được CSKH duyệt đang chờ Thu ngân chuyển khoản chi hoàn.', '/Admin/ThuNgan', N'Cảnh báo', 0),
+    ('NV', 'NV001',   'CANH_BAO_SLA',         N'Cảnh báo 2 công việc quá hạn SLA', N'Có 2 yêu cầu vượt quá thời gian xử lý cam kết. Vui lòng xem bảng Việc của nhóm để điều phối lại.', '/Admin/ViecCuaToi?tab=team', N'Khẩn', 0);
+END
+
+IF NOT EXISTS (SELECT 1 FROM dbo.NhatKyHeThong)
+BEGIN
+    INSERT INTO dbo.NhatKyHeThong (LoaiNguoiThucHien, MaNguoiThucHien, TenNguoiThucHien, HanhDong, BangTacDong, KhoaBanGhi, GiaTriMoi, DiaChiIP) VALUES
+    ('HE_THONG', 'SEED_V3', N'Hệ thống khởi tạo V3', 'MIGRATION_V3_COMPLETE', 'Database', 'QL_DatVeMayBay', N'{"version":"3.0","roles":6}', '127.0.0.1');
+END
+GO
+
+PRINT N'Migration V3_007 (Seed dữ liệu mẫu V3) hoàn tất thành công!';
+GO
+

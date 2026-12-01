@@ -1,8 +1,10 @@
 <img src="docs/skyvn_banner.svg" alt="SkyVN Air" width="100%" />
 
-# Hệ Thống Đặt Vé Máy Bay Trực Tuyến SkyVN Air (`QL_DatVeMayBay`)
+# Hệ Thống Quản Lý Đặt Vé Máy Bay Nội Địa Việt Nam — SkyVN Air V3 (`QL_DatVeMayBay`)
 
-Đồ án môn **Phân tích Thiết kế Hệ thống Thông tin (PTTK HTTT)** xây dựng trên nền tảng **ASP.NET Core MVC (.NET 8) + SQL Server (ADO.NET / Stored Procedures) + SignalR**.
+Đồ án môn **Phân tích Thiết kế Hệ thống Thông tin (PTTK HTTT) — Nhóm 10 (HUIT)** xây dựng trên nền tảng **ASP.NET Core MVC (.NET 8) + SQL Server (ADO.NET / Stored Procedures) + SignalR + QuestPDF + QRCoder**.
+
+Phiên bản **V3 Production-Ready** nâng cấp toàn diện từ bản demo thành hệ thống vận hành thực tế với **6 vai trò nhân viên**, **45 bảng CSDL**, **16 Stored Procedures**, **10 quy trình nghiệp vụ khép kín** (trả lời đầy đủ 5 câu hỏi hội đồng: *Ai làm – Ai giao & có báo không – Ai duyệt & ghi log – Khách nhận chứng từ PDF/QR gì – Xử lý quá hạn SLA/từ chối*).
 
 ---
 
@@ -10,82 +12,78 @@
 
 ### Yêu cầu môi trường
 - .NET 8 SDK
-- SQL Server 2019 / 2022 (hoặc SQL Express) + công cụ `sqlcmd` hoặc SSMS
+- SQL Server 2019 / 2022 (hoặc SQL Express) + `sqlcmd` / SSMS
 
-### Bước 1: Khởi tạo cơ sở dữ liệu
-Chạy toàn bộ script tái tạo CSDL chuẩn hóa kèm dữ liệu mẫu quy mô lớn (> 4.700 chuyến bay, 1.448 ghế, 105 đơn đặt):
-```powershell
-sqlcmd -S "." -E -b -I -f 65001 -i "QL_DatVeMayBay\Database\QL_DatVeMayBay.sql"
-```
-> **Lưu ý kết nối:** `QL_DatVeMayBay/appsettings.json` đang cấu hình `Server=.;Database=QL_DatVeMayBay;...` (instance mặc định `MSSQLSERVER`). Nếu máy bạn dùng SQL Server Express, đổi `Server=.` thành `Server=.\SQLEXPRESS`.
+### Bước 1: Khởi tạo hoặc nâng cấp cơ sở dữ liệu
+- **Dựng mới từ đầu (Fresh Build V3 — 45 bảng, 4.787 chuyến bay, 1.448 ghế, 14 nhân viên, 70 khách hàng):**
+  ```powershell
+  sqlcmd -S "." -E -b -I -f 65001 -i "QL_DatVeMayBay\Database\QL_DatVeMayBay.sql"
+  ```
+- **Hoặc nâng cấp từng bước bằng Migration Idempotent (không xóa DB cũ):** chạy lần lượt `V3_001` → `V3_007` trong thư mục `QL_DatVeMayBay\Database\Migrations\`.
 
-### Bước 2: Chạy ứng dụng Web
+> **Bảo mật cấu hình:** Chuỗi kết nối mẫu và `PaymentGateway:HmacSecret` được đặt trong `appsettings.Development.json` (để chạy phát triển cục bộ). Khi triển khai thật, cấu hình qua `dotnet user-secrets` hoặc biến môi trường (`ConnectionStrings__DefaultConnection`, `PaymentGateway__HmacSecret`).
+
+### Bước 2: Biên dịch & Chạy ứng dụng Web
 ```powershell
 cd QL_DatVeMayBay
 dotnet build
 dotnet run
 ```
+Truy cập ứng dụng tại `http://localhost:5245` (kiểm tra sức khỏe DB tại `http://localhost:5245/health`).
 
 ---
 
-## 2. Tài khoản Demo (Mật khẩu chung: `123456`, đã mã hóa PBKDF2-SHA256)
+## 2. Tài khoản Demo đủ 6 Vai trò Nhân viên & Khách hàng
 
-| Phân hệ | Tài khoản / Email | Vai trò |
-|---|---|---|
-| **Hành khách** | `duyenan@gmail.com` / `ngocnhu@gmail.com` | Đặt vé, quản lý chuyến bay, mua thêm dịch vụ, check-in, xuất VAT |
-| **Ban Giám Đốc** | `admin` | Toàn quyền quản trị lịch bay, voucher, nhân sự, doanh thu |
-| **Thu ngân** | `thungan` | Đối soát hóa đơn, thanh toán |
-| **Bán vé** | `banve` | Hỗ trợ đặt/giữ chỗ |
-| **CSKH** | `cskh` | Hỗ trợ đổi chuyến, hủy vé, khiếu nại |
+> Mật khẩu dùng chung cho toàn bộ tài khoản mẫu: **`123456`** (băm PBKDF2-SHA256 100.000 vòng; nhập sai 5 lần liên tiếp tự khóa tạm 15 phút).
 
----
-
-## 3. Sơ đồ quan hệ thực thể (ERD Tổng quát)
-
-```mermaid
-erDiagram
-    HangHangKhong ||--o{ MayBay : so_huu
-    MayBay ||--o{ GheNgoi : co_so_do
-    HangGhe ||--o{ GheNgoi : phan_hang
-    SanBay ||--o{ TuyenBay : san_bay_di_den
-    TuyenBay ||--o{ ChuyenBay : mo_chuyen
-    MayBay ||--o{ ChuyenBay : van_hanh
-    ChuyenBay ||--o{ ChiTietChuyenBay : diem_dung_ky_thuat
-    KhachHang ||--o{ PhieuDatCho : dat_ve
-    KhuyenMai ||--o{ PhieuDatCho : ap_dung
-    PhieuDatCho ||--o{ ChangBayDatCho : gom_cac_chang
-    ChuyenBay ||--o{ ChangBayDatCho : thuoc_hanh_trinh
-    PhieuDatCho ||--o{ VeMayBay : chua_ve
-    ChuyenBay ||--o{ VeMayBay : chuyen_bay
-    GheNgoi ||--o{ VeMayBay : giu_ghe
-    PhieuDatCho ||--o{ ChiTietDichVuDatVe : mua_them
-    DichVuBoSung ||--o{ ChiTietDichVuDatVe : loai_dich_vu
-    PhieuDatCho ||--o{ GiaoDichThanhToan : thanh_toan_qr
-    PhieuDatCho ||--|| HoaDon : xuat_hoa_don_72h
-    VeMayBay ||--o{ YeuCauHuyDoiVe : yeu_cau_huy_doi
-    VaiTro ||--o{ NhanVien : phan_quyen
-```
+| Phân hệ | RoleID | Tài khoản / Email | Màn hình làm việc chính |
+|---|:---:|---|---|
+| **Khách hàng** | — | `duyenan@gmail.com` / `ngocnhu@gmail.com` | Đặt vé, `/Booking/MyBookings`, `/UuDai`, `/TaiKhoan`, `/HoTro` (Chat), `/CheckIn` |
+| **Ban Giám Đốc (Admin)** | 1 | `admin` (Trưởng nhóm) | Toàn quyền: `/Admin/Dashboard`, `/Admin/NhanSu`, `/Admin/AuditLog`, `/Admin/EmailQueue`, duyệt ngoại lệ |
+| **Thu ngân** | 2 | `thungan` (Trưởng nhóm) / `thungan02` | `/Admin/ThuNgan` (duyệt CK khóa tạm 10p & chi hoàn tiền), `/Admin/KetCa`, `/Admin/HoaDonVAT` |
+| **Nhân viên Bán vé** | 3 | `banve` (Trưởng nhóm) / `banve02` | `/Admin/BanVeQuay` (POS quầy + Phiếu thu PDF), `/Admin/ViecCuaToi` |
+| **Nhân viên CSKH** | 4 | `cskh` (Trưởng nhóm) / `cskh02` | `/Admin/YeuCau` (Hủy/Đổi/Sửa TT), `/Admin/HoTro` (Hộp thư Chat realtime), `/Admin/ViecCuaToi` |
+| **Quản lý Vận hành** | 5 | `vanhanh` (Trưởng nhóm) / `vanhanh02` | `/Admin/VanHanh` (lịch bay + chống xung đột 45p), `/Admin/SuCo` (hoãn/hủy chuyến), `/Admin/DanhMuc` |
+| **Nhân viên Sân bay** | 6 | `sanbay` (Trưởng nhóm) / `sanbay02` | `/Admin/CheckInQuay` (làm thủ tục quầy, cân hành lý quá cước, in Boarding Pass PDF) |
 
 ---
 
-## 4. Các quy tắc nghiệp vụ cốt lõi đã chuẩn hóa
-1. **Tìm kiếm Một chiều & Khứ hồi (`MOT_CHIEU` / `KHU_HOI`)**: Đã loại bỏ hoàn toàn chế độ nhiều chặng; tối đa 9 hành khách/đơn, `Em bé < 2 tuổi <= Người lớn`, đóng bán trước giờ khởi hành **60 phút**.
-2. **Lịch giá vé thấp nhất theo tháng**: `GET /Home/GiaTheoThang` gọi `sp_GiaThapNhatTheoNgay`, định dạng rút gọn `k`, tô xanh ngày rẻ nhất.
-3. **Nối chuyến & Khứ hồi chung 1 PNR**: `sp_TimChuyenQuaCanh` ghép 2 chặng thật (nối chuyến 60p nội địa / 120p quốc tế, tối đa 8h, tổng ≤ 24h); khứ hồi cùng ngày lượt về phải sau giờ hạ cánh lượt đi ≥ 2h; toàn bộ đặt trong `sp_DatVeMayBay_Batch` trên 1 PNR duy nhất.
-4. **Giấy tờ tùy thân bắt buộc & Tính giá**: Người lớn 100% + thuế phí (CCCD 12 số / Hộ chiếu), Trẻ em 2–11t 90% + thuế phí, Em bé < 2t 10% giá cơ bản (ngồi cùng người lớn, `MaGhe NULL`); chặng quốc tế yêu cầu Hộ chiếu còn hạn ≥ 6 tháng.
-5. **Chống tranh chấp & Giữ chỗ 15 phút**: `SERIALIZABLE` + `WITH (UPDLOCK, HOLDLOCK)` + Filtered Unique Index `UX_VeMayBay_ActiveSeat`, `SeatHub` SignalR đồng bộ 4 trạng thái ghế thời gian thực, `SeatHoldCleanupService` quét mỗi 10s giải phóng đơn hết hạn 15 phút.
-6. **Mua dịch vụ bổ sung sau đặt vé**: Hợp lệ trước giờ bay ≥ 3h (hành lý/suất ăn) và trước Check-in (đổi ghế); bắt buộc tạo giao dịch `DICH_VU` thanh toán qua VietQR rồi mới cập nhật `HoaDon`.
-7. **Hóa đơn điện tử VAT 72h**: Chặn tuyệt đối sau 72h kể từ thời điểm thanh toán, hỗ trợ cá nhân & doanh nghiệp (validate Mã số thuế 10/13 số), bản in có đọc tổng tiền bằng chữ tiếng Việt.
+## 3. Kiến trúc & Quy tắc Nghiệp vụ Chuẩn hóa (V3)
+
+1. **Xác thực & Phân quyền (Cookie Auth + 9 Policies + Anti-IDOR):**
+   - Dùng `SkyVNCookieAuth` (`HttpOnly`, `SameSite=Lax`, 8h sliding), không còn fallback `KH00001`.
+   - Tra cứu PNR công khai bắt buộc khớp chính xác Họ tên/SĐT (giới hạn 5 lần sai/15p/IP).
+   - Mọi trang hóa đơn, E-Ticket PDF, `.ics`, phòng chat đều kiểm tra quyền sở hữu (Anti-IDOR, trả `403 Forbidden` + ghi `NhatKyHeThong`).
+2. **Thuế & Phí thống nhất từ bảng cấu hình `CauHinhThuePhi`:**
+   - Chặng nội địa: **220.000đ** / hành khách có ghế (Người lớn & Trẻ em), Em bé < 2 tuổi miễn thuế phí (10% giá cơ bản).
+   - Chặng quốc tế: **550.000đ** / hành khách có ghế.
+3. **Đặt vé, Giữ chỗ 15 phút & Chống tranh chấp ghế:**
+   - `SERIALIZABLE` + `WITH (UPDLOCK, HOLDLOCK)` + Filtered Unique Index chống trùng ghế; SignalR `SeatHub` cập nhật 4 trạng thái ghế realtime; `SeatHoldCleanupService` quét 10 giây giải phóng đơn quá hạn và tự hoàn lượt dùng voucher.
+4. **Hạ tầng Nhân viên & Truy vết (5 Câu hỏi Hội đồng):**
+   - `PhanCongXuLy` (giao việc tự động theo tải + Trưởng nhóm giao lại + `SlaMonitorBackgroundService` cảnh báo quá hạn SLA).
+   - `ThongBao` + `NotificationHub` (chuông realtime) + `HangDoiEmail` + `LichSuXuLyYeuCau` + `NhatKyHeThong`.
+   - **6 loại chứng từ PDF A4 tiếng Việt (QuestPDF Arial Unicode + mã QR QRCoder)** xác thực công khai tại `/Verify/{maXacThuc}`: *Vé điện tử E-Ticket, Thẻ lên máy bay Boarding Pass, Phiếu Xác nhận Hủy/Hoàn tiền, Phiếu thu tiền mặt tại quầy, Biên bản bàn giao kết ca Thu ngân, Hóa đơn VAT 72h*.
+5. **Tích hợp thanh toán:**
+   - `POST /api/payment/webhook` tách riêng khỏi CSRF, xác thực chữ ký `HMAC-SHA256`, chống replay timestamp > 5 phút, allow-list IP và xử lý idempotent.
 
 ---
 
-## 5. Tài liệu phân tích & kiểm thử đính kèm
-- Phân tích tham khảo UX thực tế: [`docs/PHAN_TICH_THAM_KHAO.md`](docs/PHAN_TICH_THAM_KHAO.md)
-- Kịch bản & script kiểm thử đồng thời: [`docs/TEST_DONG_THOI.md`](docs/TEST_DONG_THOI.md)
-- Báo cáo kết quả kiểm thử thực tế (10/10 PASS): [`docs/KET_QUA_KIEM_THU.md`](docs/KET_QUA_KIEM_THU.md)
+## 4. Kịch bản Demo nhanh cho Hội đồng (7 phút)
+
+1. **Khách đặt vé & Bảo mật (1 phút):** Mở `/` (xem Hero ảnh thật, Bản đồ SVG, Flip-card, Dark Mode) → kiểm chứng vào `/Booking/MyBookings` chưa đăng nhập bị chuyển `/Account/Login` → tra cứu `/Booking/Lookup?maDatCho=PNR00001` bị yêu cầu xác minh Họ tên/SĐT.
+2. **Quy trình Hủy vé & Hoàn tiền 8 bước (2 phút):** Đăng nhập `duyenan@gmail.com` → gửi yêu cầu hủy vé → đăng nhập `cskh` thấy chuông realtime & `/Admin/ViecCuaToi` → tiếp nhận & duyệt → đăng nhập `thungan` chi hoàn tiền tại `/Admin/ThuNgan` → tải **Phiếu hoàn tiền PDF** (ghi đủ tên CSKH, Người duyệt, Thu ngân) và quét link `/Verify/DOC-...`.
+3. **Vận hành chuyến bay & Sự cố (1.5 phút):** Đăng nhập `vanhanh` → thử tạo chuyến trùng tàu bay `VN-A888` để thấy cảnh báo xung đột 45 phút → xem `/Admin/SuCo` danh sách khách bị ảnh hưởng.
+4. **Chat hỗ trợ Realtime & Bán vé quầy / Sân bay (1.5 phút):** Mở chat khách hàng `/HoTro` song song với hộp thư CSKH `/Admin/HoTro`; đăng nhập `banve` bán vé POS in Phiếu thu PDF; đăng nhập `sanbay` check-in tại `/Admin/CheckInQuay` in Boarding Pass PDF.
+5. **Quản trị & Truy vết (1 phút):** Đăng nhập `admin` xem KPI `/Admin/Dashboard`, ma trận 6 vai trò và toàn bộ nhật ký thao tác tại `/Admin/AuditLog`.
 
 ---
 
-## 6. Ghi chú về Cổng thanh toán VietQR Sandbox & Cách thay cổng thật
-- Hệ thống hiện sử dụng **`SandboxPaymentGateway`** (triển khai interface `IPaymentGateway` trong `Services/PaymentGatewayService.cs`) để sinh QR VietQR + chữ ký xác thực HMAC-SHA256 và mô phỏng webhook trả về `POST /Payment/Callback` (idempotent). **Không phát sinh trừ tiền ngân hàng thật.**
-- Để tích hợp cổng thanh toán thật (VNPay / MoMo / PayOS / VietQR Casso/SePay): tạo class mới triển khai `IPaymentGateway` (ví dụ `PayOsPaymentGateway`), đăng ký trong `Program.cs` thay cho `SandboxPaymentGateway`, và trỏ webhook của nhà cung cấp về `POST /Payment/Callback` với khóa bí mật cấu hình trong `PaymentGateway:HmacSecret`.
+## 5. Danh mục Tài liệu Dự án
+
+- Bảng tra cứu 10 quy trình nghiệp vụ (5 câu hỏi hội đồng): [`docs/BANG_TRA_CUU_QUY_TRINH.md`](docs/BANG_TRA_CUU_QUY_TRINH.md)
+- Báo cáo kết quả kiểm thử thực tế (22/22 PASS, 60/60 RBAC): [`docs/KET_QUA_KIEM_THU.md`](docs/KET_QUA_KIEM_THU.md)
+- Báo cáo kiểm thử đồng thời (5 luồng tranh 1 ghế & Chat): [`docs/TEST_DONG_THOI.md`](docs/TEST_DONG_THOI.md)
+- Nhật ký quyết định thiết kế: [`docs/QUYET_DINH_THIET_KE.md`](docs/QUYET_DINH_THIET_KE.md)
+- Lịch sử thay đổi chi tiết V3: [`CHANGELOG.md`](CHANGELOG.md)
+- Bộ 22 ảnh chụp màn hình thật: `docs/screenshots/`

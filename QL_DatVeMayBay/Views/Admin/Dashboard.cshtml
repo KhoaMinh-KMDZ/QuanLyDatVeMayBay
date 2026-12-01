@@ -1,9 +1,11 @@
 ﻿@using System.Data
 @using System.Text.Json
+@using QL_DatVeMayBay.Security
 @{
+    Layout = "_StaffLayout";
     ViewData["Title"] = "Trung tâm Điều hành & Thống kê Đại lý";
-    int roleId = Context.Session.GetInt32("RoleID") ?? 0;
-    string roleName = Context.Session.GetString("RoleName") ?? "";
+    int roleId = User.GetRoleId();
+    string roleName = User.GetRoleName();
 
     var dtHang = ViewBag.DoanhThuTheoHang as DataTable;
     var dtTuyen = ViewBag.TopTuyenBay as DataTable;
@@ -60,14 +62,6 @@
         </div>
     </div>
 
-    @if (TempData["Success"] != null)
-    {
-        <div class="alert alert-success">@TempData["Success"]</div>
-    }
-    @if (TempData["Error"] != null)
-    {
-        <div class="alert alert-danger">@TempData["Error"]</div>
-    }
 
     <!-- 4 THẺ KPI TỔNG QUAN -->
     <div class="row g-3 mb-4">

@@ -55,26 +55,6 @@
         </div>
     </div>
 
-    @if (TempData["Error"] != null)
-    {
-        <div class="alert alert-danger fw-bold rounded-4 d-flex flex-wrap justify-content-between align-items-center gap-2">
-            <span><i class="bi bi-exclamation-triangle-fill me-2"></i>@TempData["Error"]</span>
-            <a asp-action="Passengers"
-               asp-route-maChuyenBayDi="@draft.MaChuyenBayDi"
-               asp-route-hangGheDi="@draft.HangGheDi"
-               asp-route-maChuyenBayDi2="@draft.MaChuyenBayDi2"
-               asp-route-maChuyenBayVe="@draft.MaChuyenBayVe"
-               asp-route-hangGheVe="@draft.HangGheVe"
-               asp-route-maChuyenBayVe2="@draft.MaChuyenBayVe2"
-               asp-route-nguoiLon="@draft.NguoiLon"
-               asp-route-treEm="@draft.TreEm"
-               asp-route-emBe="@draft.EmBe"
-               asp-route-maKM="@draft.MaKM"
-               class="btn btn-light btn-sm text-danger fw-bold rounded-pill">
-                ← Quay lại sửa thông tin hành khách
-            </a>
-        </div>
-    }
     <div id="realtimeAlert" class="alert alert-info d-none fw-semibold rounded-4"></div>
 
     <form method="post" asp-action="ConfirmServicesAndHold" id="servicesForm">
